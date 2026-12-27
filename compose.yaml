@@ -10,8 +10,6 @@ services:
       POSTGRES_PASSWORD: postgrespassword
     ports:
       - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d parthasarathi"]
       interval: 3s
@@ -49,6 +47,3 @@ services:
       migrator:
         condition: service_completed_successfully
     command: ["serve"]
-
-volumes:
-  pgdata:
