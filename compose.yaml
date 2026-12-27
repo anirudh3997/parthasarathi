@@ -29,7 +29,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["/app/parthasarathi", "migrate"]
+    command: ["migrate"]
 
   app:
     build:
@@ -44,7 +44,7 @@ services:
     depends_on:
       migrator:
         condition: service_completed_successfully
-    command: ["/app/parthasarathi", "serve"]
+    command: ["serve"]
 
 volumes:
   pgdata:
