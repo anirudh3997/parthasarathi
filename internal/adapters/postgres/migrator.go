@@ -8,7 +8,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 )
 
 //go:embed migrations/*.sql
@@ -130,6 +133,19 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("failed to commit migration %d: %w", ver, err)
+		}
+	}
+
+	// Run River migrations in 'river' schema
+	pgxPool, err := pgxpool.New(ctx, adminConnURL)
+	if err == nil {
+		defer pgxPool.Close()
+		riverDriver := riverpgxv5.New(pgxPool)
+		riverMigrator, err := rivermigrate.New(riverDriver, &rivermigrate.Config{
+			SchemaName: "river",
+		})
+		if err == nil {
+			_, _ = riverMigrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
 		}
 	}
 
