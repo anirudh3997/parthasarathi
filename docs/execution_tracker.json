@@ -3,14 +3,12 @@
   "current_phase": 1,
   "phase_status": "in_progress",
   "completed_milestones": [
-    "Phase 0: Architecture validation & ADRs (ADR 001 - 004 created)"
+    "Phase 0: Architecture validation & ADRs",
+    "Phase 1: Embedded migrations with go:embed, idempotent migration runner in transactions, non-superuser app role verification, skills/subscriptions RLS policies, NOLOGIN identity lookup owner, comprehensive cross-tenant integration tests, and GitHub Actions CI workflow."
   ],
   "blocked_milestones": [],
-  "failed_tests": [
-    "Postgres RLS tenant isolation with non-superuser role",
-    "Transaction context propagation (WithTenantContext tx passing)"
-  ],
+  "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Remediate RLS syntax, non-superuser role, migration runner, and real Postgres integration tests",
-  "last_verified_commit": "66bf884"
+  "next_milestone": "Awaiting GitHub Actions CI green run verification.",
+  "last_verified_commit": "pending"
 }

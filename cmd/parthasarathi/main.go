@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
@@ -45,26 +46,23 @@ func main() {
 		log.Println("Migrations completed successfully.")
 
 	case "serve":
-		log.Println("Connecting to PostgreSQL and running migrations...")
-		appPassword := os.Getenv("APP_DB_PASSWORD")
-		if appPassword == "" {
-			appPassword = "app_secure_password"
-		}
-		if err := postgres.RunMigrations(ctx, databaseURL, appPassword); err != nil {
-			log.Fatalf("FATAL: startup migration failed: %v", err)
-		}
-
-		// Connect as app role for serving requests
-		appConnURL := os.Getenv("APP_DATABASE_URL")
-		if appConnURL == "" {
-			appConnURL = "postgres://parthasarathi_app:" + appPassword + "@" + parseHostFromURL(databaseURL) + "/parthasarathi?sslmode=disable"
-		}
-
-		pool, err := postgres.NewPool(context.Background(), appConnURL)
+		log.Println("Connecting to PostgreSQL as app role...")
+		pool, err := postgres.NewPool(context.Background(), databaseURL)
 		if err != nil {
-			log.Fatalf("FATAL: failed to connect to database as app role: %v", err)
+			log.Fatalf("FATAL: failed to connect to database: %v", err)
 		}
 		defer pool.Close()
+
+		// Verify non-superuser and no BYPASSRLS
+		dbStd, err := sql.Open("pgx", databaseURL)
+		if err != nil {
+			log.Fatalf("FATAL: failed to open standard sql db for privilege check: %v", err)
+		}
+		defer dbStd.Close()
+
+		if err := postgres.VerifyNonSuperuser(ctx, dbStd); err != nil {
+			log.Fatalf("FATAL: security violation: %v", err)
+		}
 
 		log.Printf("Starting Parthasarathi server on port %s...", port)
 

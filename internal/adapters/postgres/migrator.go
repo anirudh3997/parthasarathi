@@ -3,13 +3,17 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
 
 func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword string) error {
 	db, err := sql.Open("pgx", adminConnURL)
@@ -40,7 +44,6 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parthasarathi_app;
 		ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO parthasarathi_app;
 
-		-- Make subscriptions read-only to parthasarathi_app
 		REVOKE INSERT, UPDATE, DELETE ON subscriptions FROM parthasarathi_app;
 		GRANT SELECT ON subscriptions TO parthasarathi_app;
 	`, appUserPassword)
@@ -49,18 +52,12 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 		return fmt.Errorf("failed to setup database roles: %w", err)
 	}
 
-	// 2. Verify parthasarathi_app is NOT superuser and does NOT have BYPASSRLS
-	var rolsuper, rolbypassrls bool
-	err = db.QueryRowContext(ctx, "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'parthasarathi_app'").Scan(&rolsuper, &rolbypassrls)
-	if err != nil {
-		return fmt.Errorf("failed to check parthasarathi_app role attributes: %w", err)
+	// Read embedded migration files
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil || len(entries) == 0 {
+		return fmt.Errorf("fatal: no migration files found embedded: %w", err)
 	}
 
-	if rolsuper || rolbypassrls {
-		return fmt.Errorf("security violation: parthasarathi_app must not be superuser (is %v) or have BYPASSRLS (is %v)", rolsuper, rolbypassrls)
-	}
-
-	// 3. Run schema migrations idempotently using schema_migrations version table
 	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version INT PRIMARY KEY,
@@ -70,27 +67,90 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 		return fmt.Errorf("failed to create schema_migrations table: %w", err)
 	}
 
-	migrationsDir := "/home/hermes/parthasarathi/migrations"
-	if _, err := os.Stat(migrationsDir); os.IsNotExist(err) {
-		migrationsDir = "./migrations"
-	}
-
-	files, err := filepath.Glob(filepath.Join(migrationsDir, "*.sql"))
+	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {
-		return fmt.Errorf("failed to read migrations directory: %w", err)
+		return fmt.Errorf("failed to query applied migrations: %w", err)
 	}
-	sort.Strings(files)
+	defer rows.Close()
 
-	for _, file := range files {
-		content, err := os.ReadFile(file)
+	applied := make(map[int]bool)
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			return err
+		}
+		applied[v] = true
+	}
+
+	var versions []int
+	fileMap := make(map[int]string)
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		parts := strings.Split(name, "_")
+		if len(parts) == 0 {
+			continue
+		}
+		var ver int
+		if _, err := fmt.Sscanf(parts[0], "%d", &ver); err != nil {
+			continue
+		}
+		versions = append(versions, ver)
+		fileMap[ver] = name
+	}
+
+	if len(versions) == 0 {
+		return fmt.Errorf("fatal: no valid migration versions found in embedded files")
+	}
+
+	sort.Ints(versions)
+
+	for _, ver := range versions {
+		if applied[ver] {
+			continue
+		}
+
+		fileName := "migrations/" + fileMap[ver]
+		content, err := migrationFiles.ReadFile(fileName)
 		if err != nil {
-			return fmt.Errorf("failed to read migration file %s: %w", file, err)
+			return fmt.Errorf("failed to read embedded migration %s: %w", fileName, err)
 		}
 
-		// Execute migration
-		if _, err := db.ExecContext(ctx, string(content)); err != nil {
-			return fmt.Errorf("failed to execute migration %s: %w", filepath.Base(file), err)
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("failed to begin transaction for migration %d: %w", ver, err)
 		}
+
+		if _, err := tx.ExecContext(ctx, string(content)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to execute migration %d (%s): %w", ver, fileName, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING", ver); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to record migration version %d: %w", ver, err)
+		}
+
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit migration %d: %w", ver, err)
+		}
+	}
+
+	return nil
+}
+
+func VerifyNonSuperuser(ctx context.Context, db *sql.DB) error {
+	var isSuper, isBypass bool
+	err := db.QueryRowContext(ctx, "SELECT (current_user = 'postgres' OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)), (SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user)").Scan(&isSuper, &isBypass)
+	if err != nil {
+		return fmt.Errorf("failed to check current user privileges: %w", err)
+	}
+
+	if isSuper || isBypass {
+		return fmt.Errorf("refusing startup: current_user is superuser (%v) or has BYPASSRLS (%v)", isSuper, isBypass)
 	}
 
 	return nil

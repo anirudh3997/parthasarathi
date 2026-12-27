@@ -18,20 +18,32 @@ services:
       timeout: 3s
       retries: 5
 
+  migrator:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: parthasarathi_migrator
+    environment:
+      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/parthasarathi?sslmode=disable
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-app_secure_password}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["/app/parthasarathi", "migrate"]
+
   app:
     build:
       context: .
       dockerfile: deploy/Dockerfile
     container_name: parthasarathi_app
     environment:
-      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/parthasarathi?sslmode=disable
-      APP_DB_PASSWORD: app_secure_password
+      DATABASE_URL: postgres://parthasarathi_app:${APP_DB_PASSWORD:-app_secure_password}@postgres:5432/parthasarathi?sslmode=disable
       PORT: 8080
     ports:
       - "8080:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
     command: ["/app/parthasarathi", "serve"]
 
 volumes:
