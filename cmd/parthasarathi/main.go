@@ -7,10 +7,17 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/postgres"
+	"github.com/anirudh3997/parthasarathi/internal/adapters/server"
+	"github.com/anirudh3997/parthasarathi/internal/adapters/worker"
+	"github.com/anirudh3997/parthasarathi/internal/app"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 )
 
 func main() {
@@ -30,6 +37,63 @@ func main() {
 		log.Fatal("FATAL: DATABASE_URL environment variable is required")
 	}
 
+	webhookSecret := os.Getenv("TELEGRAM_WEBHOOK_SECRET")
+	if (mode == "serve" || mode == "worker") && webhookSecret == "" {
+		log.Fatal("FATAL: TELEGRAM_WEBHOOK_SECRET environment variable is required and cannot be empty")
+	}
+
+	botToken := os.Getenv("TELEGRAM_BOT_TOKEN")
+	if (mode == "serve" || mode == "worker") && botToken == "" {
+		log.Fatal("FATAL: TELEGRAM_BOT_TOKEN environment variable is required and cannot be empty")
+	}
+
+	botIDStr := os.Getenv("TELEGRAM_BOT_ID")
+	var botID int64
+	if botIDStr != "" {
+		var err error
+		botID, err = strconv.ParseInt(botIDStr, 10, 64)
+		if err != nil || botID <= 0 {
+			log.Fatalf("FATAL: invalid TELEGRAM_BOT_ID: %v", botIDStr)
+		}
+	} else if mode == "serve" || mode == "worker" {
+		log.Fatal("FATAL: TELEGRAM_BOT_ID environment variable is required and must be a valid integer")
+	}
+
+	allowedUsersStr := os.Getenv("TELEGRAM_ALLOWED_USERS")
+	var allowedUsers []int64
+	for _, u := range strings.Split(allowedUsersStr, ",") {
+		if strings.TrimSpace(u) != "" {
+			if id, err := strconv.ParseInt(strings.TrimSpace(u), 10, 64); err == nil {
+				allowedUsers = append(allowedUsers, id)
+			} else {
+				log.Fatalf("FATAL: invalid user ID in TELEGRAM_ALLOWED_USERS: %s", u)
+			}
+		}
+	}
+	if (mode == "serve" || mode == "worker") && len(allowedUsers) == 0 {
+		log.Fatal("FATAL: TELEGRAM_ALLOWED_USERS environment variable is required and cannot be empty")
+	}
+
+	agentGateway := os.Getenv("AGENT_GATEWAY_URL")
+	if agentGateway == "" {
+		agentGateway = "http://localhost:8081"
+	}
+	primaryModel := os.Getenv("PRIMARY_MODEL")
+	if primaryModel == "" {
+		primaryModel = "gpt-4"
+	}
+	fallbackModel := os.Getenv("FALLBACK_MODEL")
+
+	cfg := app.Config{
+		WebhookSecret: webhookSecret,
+		AllowedUsers:  allowedUsers,
+		BotToken:      botToken,
+		BotID:         botID,
+		AgentGateway:  agentGateway,
+		PrimaryModel:  primaryModel,
+		FallbackModel: fallbackModel,
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -47,13 +111,21 @@ func main() {
 
 	case "serve":
 		log.Println("Connecting to PostgreSQL as app role...")
-		pool, err := postgres.NewPool(context.Background(), databaseURL)
+		var pool *pgxpool.Pool
+		var err error
+		for i := 0; i < 20; i++ {
+			pool, err = postgres.NewPool(context.Background(), databaseURL)
+			if err == nil {
+				break
+			}
+			log.Printf("Database connection attempt %d failed (%v), retrying in 2s...", i+1, err)
+			time.Sleep(2 * time.Second)
+		}
 		if err != nil {
-			log.Fatalf("FATAL: failed to connect to database: %v", err)
+			log.Fatalf("FATAL: failed to connect to database after retries: %v", err)
 		}
 		defer pool.Close()
 
-		// Verify non-superuser and no BYPASSRLS
 		dbStd, err := sql.Open("pgx", databaseURL)
 		if err != nil {
 			log.Fatalf("FATAL: failed to open standard sql db for privilege check: %v", err)
@@ -64,42 +136,66 @@ func main() {
 			log.Fatalf("FATAL: security violation: %v", err)
 		}
 
-		log.Printf("Starting Parthasarathi server on port %s...", port)
-
-		http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-			pingCtx, pingCancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer pingCancel()
-
-			if err := pool.Ping(pingCtx); err != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				w.Write([]byte(fmt.Sprintf(`{"status":"unhealthy","error":"%v"}`, err)))
-				return
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"status":"healthy","service":"parthasarathi"}`))
+		// Initialize River client for InsertTx
+		riverClient, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+			Schema: "river",
 		})
+		if err != nil {
+			log.Fatalf("FATAL: failed to initialize River client: %v", err)
+		}
 
-		log.Fatal(http.ListenAndServe(":"+port, nil))
+		handler := server.NewRouter(pool, cfg, riverClient)
+
+		log.Printf("Starting Parthasarathi server on port %s...", port)
+		log.Fatal(http.ListenAndServe(":"+port, handler))
 
 	case "worker":
-		log.Println("not implemented")
-		os.Exit(1)
+		log.Println("Starting Parthasarathi River worker...")
+		var pool *pgxpool.Pool
+		var err error
+		for i := 0; i < 20; i++ {
+			pool, err = postgres.NewPool(context.Background(), databaseURL)
+			if err == nil {
+				break
+			}
+			log.Printf("Database connection attempt %d failed (%v), retrying in 2s...", i+1, err)
+			time.Sleep(2 * time.Second)
+		}
+		if err != nil {
+			log.Fatalf("FATAL: failed to connect to database after retries: %v", err)
+		}
+		defer pool.Close()
+
+		workers := river.NewWorkers()
+		pmWorker := worker.NewProcessMessageWorker(pool, agentGateway, botToken, primaryModel, fallbackModel)
+		if err := river.AddWorkerSafely(workers, pmWorker); err != nil {
+			log.Fatalf("FATAL: failed to register worker: %v", err)
+		}
+
+		riverClient, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+			Workers: workers,
+			Queues: map[string]river.QueueConfig{
+				"default": {MaxWorkers: 5},
+			},
+			Schema: "river",
+		})
+		if err != nil {
+			log.Fatalf("FATAL: failed to create worker River client: %v", err)
+		}
+
+		ctxRun, cancelRun := context.WithCancel(context.Background())
+		defer cancelRun()
+
+		if err := riverClient.Start(ctxRun); err != nil {
+			log.Fatalf("FATAL: failed to start River worker client: %v", err)
+		}
+		log.Println("River worker started successfully.")
+
+		<-riverClient.Stopped()
+		log.Println("River worker stopped.")
 
 	default:
 		fmt.Printf("Unknown mode: %s\n", mode)
 		os.Exit(1)
 	}
-}
-
-func parseHostFromURL(urlStr string) string {
-	if idx := strings.Index(urlStr, "@"); idx != -1 {
-		part := urlStr[idx+1:]
-		if slash := strings.Index(part, "/"); slash != -1 {
-			return part[:slash]
-		}
-		return part
-	}
-	return "localhost:5432"
 }

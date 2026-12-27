@@ -8,7 +8,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 )
 
 //go:embed migrations/*.sql
@@ -36,11 +39,12 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 				CREATE ROLE parthasarathi_migrator LOGIN PASSWORD 'migrator_secure_pass';
 			END IF;
 			IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parthasarathi_app') THEN
-				CREATE ROLE parthasarathi_app LOGIN PASSWORD '%s';
+				CREATE ROLE parthasarathi_app LOGIN PASSWORD %s;
 			END IF;
 		END
 		$$;
-	`, appUserPassword)
+		ALTER ROLE parthasarathi_app PASSWORD %s;
+	`, quoteLiteral(appUserPassword), quoteLiteral(appUserPassword))
 
 	if _, err := db.ExecContext(ctx, setupRolesSQL); err != nil {
 		return fmt.Errorf("failed to setup database roles: %w", err)
@@ -133,7 +137,30 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 		}
 	}
 
+	// Run River migrations in 'river' schema
+	pgxPool, err := pgxpool.New(ctx, adminConnURL)
+	if err != nil {
+		return fmt.Errorf("failed to create pgxpool for river migration: %w", err)
+	}
+	defer pgxPool.Close()
+
+	riverDriver := riverpgxv5.New(pgxPool)
+	riverMigrator, err := rivermigrate.New(riverDriver, &rivermigrate.Config{
+		Schema: "river",
+	})
+	if err != nil {
+		return fmt.Errorf("failed to initialize river migrator: %w", err)
+	}
+
+	if _, err := riverMigrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("failed to execute river migrations: %w", err)
+	}
+
 	return nil
+}
+
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func VerifyNonSuperuser(ctx context.Context, db *sql.DB) error {

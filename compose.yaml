@@ -10,8 +10,6 @@ services:
       POSTGRES_PASSWORD: postgrespassword
     ports:
       - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d parthasarathi"]
       interval: 3s
@@ -39,12 +37,13 @@ services:
     environment:
       DATABASE_URL: postgres://parthasarathi_app:${APP_DB_PASSWORD:-app_secure_password}@postgres:5432/parthasarathi?sslmode=disable
       PORT: 8080
+      TELEGRAM_WEBHOOK_SECRET: test-webhook-secret
+      TELEGRAM_BOT_TOKEN: 123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ
+      TELEGRAM_BOT_ID: 123456789
+      TELEGRAM_ALLOWED_USERS: 999111,999
     ports:
       - "8080:8080"
     depends_on:
       migrator:
         condition: service_completed_successfully
     command: ["serve"]
-
-volumes:
-  pgdata:
