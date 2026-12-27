@@ -25,7 +25,7 @@ var inserts = []struct {
 	{"connections", `INSERT INTO connections (user_id, tenant_id, provider, credentials_enc) VALUES ($1, $2, 'p', 'x')`, func(t tenant) []any { return []any{t.user, t.id} }},
 	{"conversations", `INSERT INTO conversations (id, user_id, tenant_id) VALUES ($1, $2, $3)`, func(t tenant) []any { return []any{t.conv, t.user, t.id} }},
 	{"messages", `INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'user', 'hi')`, func(t tenant) []any { return []any{t.conv, t.user, t.id} }},
-	{"inbound_updates", `INSERT INTO inbound_updates (tenant_id, source, update_id, payload) VALUES ($1, 'telegram', $2, '{}')`, func(t tenant) []any { return []any{t.id, t.conv} }},
+	{"inbound_updates_dedup", `INSERT INTO inbound_updates_dedup (tenant_id, source, bot_id, update_id) VALUES ($1, 'telegram', '123', $2)`, func(t tenant) []any { return []any{t.id, t.conv} }},
 	{"usage_ledger", `INSERT INTO usage_ledger (tenant_id, user_id, provider, model) VALUES ($1, $2, 'p', 'm')`, func(t tenant) []any { return []any{t.id, t.user} }},
 	{"audit_log", `INSERT INTO audit_log (tenant_id, user_id, action) VALUES ($1, $2, 'a')`, func(t tenant) []any { return []any{t.id, t.user} }},
 	{"executions", `INSERT INTO executions (id, tenant_id, user_id, agent_id) VALUES ($1, $2, $3, gen_random_uuid())`, func(t tenant) []any { return []any{t.exec, t.id, t.user} }},
