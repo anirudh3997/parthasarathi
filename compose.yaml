@@ -35,7 +35,7 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: parthasarathi_app
     environment:
-      DATABASE_URL: postgres://parthasarathi_app:***@postgres:5432/parthasarathi?sslmode=disable
+      DATABASE_URL: postgres://parthasarathi_app:${APP_DB_PASSWORD:-app_secure_password}@postgres:5432/parthasarathi?sslmode=disable
       PORT: 8080
       TELEGRAM_WEBHOOK_SECRET: test-webhook-secret
       TELEGRAM_BOT_TOKEN: 123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ
