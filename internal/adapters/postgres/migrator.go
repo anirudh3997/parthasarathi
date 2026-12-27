@@ -138,15 +138,21 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 
 	// Run River migrations in 'river' schema
 	pgxPool, err := pgxpool.New(ctx, adminConnURL)
-	if err == nil {
-		defer pgxPool.Close()
-		riverDriver := riverpgxv5.New(pgxPool)
-		riverMigrator, err := rivermigrate.New(riverDriver, &rivermigrate.Config{
-			Schema: "river",
-		})
-		if err == nil {
-			_, _ = riverMigrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
-		}
+	if err != nil {
+		return fmt.Errorf("failed to create pgxpool for river migration: %w", err)
+	}
+	defer pgxPool.Close()
+
+	riverDriver := riverpgxv5.New(pgxPool)
+	riverMigrator, err := rivermigrate.New(riverDriver, &rivermigrate.Config{
+		Schema: "river",
+	})
+	if err != nil {
+		return fmt.Errorf("failed to initialize river migrator: %w", err)
+	}
+
+	if _, err := riverMigrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("failed to execute river migrations: %w", err)
 	}
 
 	return nil
