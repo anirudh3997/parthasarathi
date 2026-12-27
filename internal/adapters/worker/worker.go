@@ -66,10 +66,20 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			return fmt.Errorf("failed to retrieve stored user message: %w", err)
 		}
 
-		// Check if already processed (idempotency: if an assistant message exists created after user message)
+		// Check if already processed using explicit inbound message ID in metadata
 		var alreadyProcessed bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = $1 AND role = 'assistant' AND created_at >= $2)`, convID, userMsgCreatedAt).Scan(&alreadyProcessed)
-		if err == nil && alreadyProcessed {
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM messages 
+				WHERE conversation_id = $1 
+				  AND role = 'assistant' 
+				  AND metadata->>'inbound_message_id' = $2
+			)
+		`, convID, args.MessageID).Scan(&alreadyProcessed)
+		if err != nil {
+			return fmt.Errorf("failed to check idempotency: %w", err)
+		}
+		if alreadyProcessed {
 			return nil
 		}
 
@@ -112,7 +122,10 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 		for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
 			history[i], history[j] = history[j], history[i]
 		}
-		_ = tx.Commit(ctx)
+
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("failed to commit history tx: %w", err)
+		}
 	}
 
 	// Step 3: Call model via AgentGateway OUTSIDE any open transaction
@@ -121,7 +134,7 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 		return fmt.Errorf("model completion failed: %w", err)
 	}
 
-	// Step 4: Store assistant reply and record usage in write transaction
+	// Step 4: Store assistant reply with inbound message ID in metadata and record usage in write transaction
 	{
 		tx, err := w.db.Begin(ctx)
 		if err != nil {
@@ -133,15 +146,30 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			return fmt.Errorf("failed to set tenant config: %w", err)
 		}
 
-		// Double-check idempotency inside write tx
+		// Double-check idempotency inside write tx using inbound message ID in metadata
 		var alreadyProcessed bool
-		_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = $1 AND role = 'assistant' AND created_at >= $2)`, convID, userMsgCreatedAt).Scan(&alreadyProcessed)
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM messages 
+				WHERE conversation_id = $1 
+				  AND role = 'assistant' 
+				  AND metadata->>'inbound_message_id' = $2
+			)
+		`, convID, args.MessageID).Scan(&alreadyProcessed)
+		if err != nil {
+			return fmt.Errorf("failed to check idempotency in write tx: %w", err)
+		}
 		if alreadyProcessed {
-			_ = tx.Commit(ctx)
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("failed to commit write tx: %w", err)
+			}
 			return nil
 		}
 
-		_, err = tx.Exec(ctx, `INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'assistant', $4)`, convID, args.UserID, args.TenantID, reply)
+		_, err = tx.Exec(ctx, `
+			INSERT INTO messages (conversation_id, user_id, tenant_id, role, content, metadata) 
+			VALUES ($1, $2, $3, 'assistant', $4, jsonb_build_object('inbound_message_id', $5))
+		`, convID, args.UserID, args.TenantID, reply, args.MessageID)
 		if err != nil {
 			return fmt.Errorf("failed to store assistant message: %w", err)
 		}
