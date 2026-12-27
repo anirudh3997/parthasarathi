@@ -39,12 +39,11 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 				CREATE ROLE parthasarathi_migrator LOGIN PASSWORD 'migrator_secure_pass';
 			END IF;
 			IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parthasarathi_app') THEN
-				CREATE ROLE parthasarathi_app LOGIN PASSWORD '%s';
-			ELSE
-				ALTER ROLE parthasarathi_app PASSWORD '%s';
+				CREATE ROLE parthasarathi_app LOGIN PASSWORD %L;
 			END IF;
 		END
 		$$;
+		ALTER ROLE parthasarathi_app PASSWORD %L;
 	`, appUserPassword, appUserPassword)
 
 	if _, err := db.ExecContext(ctx, setupRolesSQL); err != nil {

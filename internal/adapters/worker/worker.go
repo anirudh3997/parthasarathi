@@ -34,16 +34,22 @@ func NewProcessMessageWorker(db *pgxpool.Pool, agentGatewayURL, botToken, primar
 func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.ProcessMessageArgs]) error {
 	args := job.Args
 
-	// Step 1: Check outbox status and conversation/message
 	var convID string
-	var text string
+	var existingPayload string
+	var existingStatus string
+	var claimed bool
 
+	// Step 1: Claim outbox slot atomically before calling model to prevent concurrent model call race
 	{
 		tx, err := w.db.Begin(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to begin read tx: %w", err)
+			return fmt.Errorf("failed to begin claim tx: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() {
+			if pErr := tx.Rollback(ctx); pErr != nil && err == nil {
+				// rollback error if tx wasn't committed
+			}
+		}()
 
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
 			return fmt.Errorf("failed to set tenant config: %w", err)
@@ -58,126 +64,117 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			}
 		}
 
-		// Fetch message content securely
-		err = tx.QueryRow(ctx, `SELECT content FROM messages WHERE id = $1 AND tenant_id = $2`, args.MessageID, args.TenantID).Scan(&text)
-		if err != nil {
-			return fmt.Errorf("failed to retrieve stored user message: %w", err)
-		}
+		// Try inserting outbox record with status 'processing'
+		err = tx.QueryRow(ctx, `
+			INSERT INTO outbound_deliveries (tenant_id, inbound_message_id, chat_id, payload, status)
+			VALUES ($1, $2, $3, '', 'processing')
+			ON CONFLICT (inbound_message_id) DO NOTHING
+			RETURNING status
+		`, args.TenantID, args.MessageID, args.ChatID).Scan(&existingStatus)
 
-		// Check outbox delivery status
-		var outboxStatus string
-		err = tx.QueryRow(ctx, `SELECT status FROM outbound_deliveries WHERE inbound_message_id = $1 AND tenant_id = $2`, args.MessageID, args.TenantID).Scan(&outboxStatus)
 		if err == nil {
-			if outboxStatus == "delivered" {
-				if err := tx.Commit(ctx); err != nil {
-					return fmt.Errorf("failed to commit read tx: %w", err)
-				}
-				return nil
+			claimed = true
+		} else {
+			// Already exists, fetch current status and payload
+			err = tx.QueryRow(ctx, `
+				SELECT status, payload FROM outbound_deliveries WHERE inbound_message_id = $1 AND tenant_id = $2
+			`, args.MessageID, args.TenantID).Scan(&existingStatus, &existingPayload)
+			if err != nil {
+				return fmt.Errorf("failed to fetch existing outbox record: %w", err)
 			}
 		}
 
 		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("failed to commit read tx: %w", err)
+			return fmt.Errorf("failed to commit claim tx: %w", err)
 		}
 	}
 
-	// Step 2: Fetch history for model context
-	var history []agentgateway.ChatMessage
-	{
-		tx, err := w.db.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to begin history tx: %w", err)
-		}
-		defer tx.Rollback(ctx)
-
-		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
-			return fmt.Errorf("failed to set tenant config: %w", err)
-		}
-
-		rows, err := tx.Query(ctx, `SELECT role, content FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 20`, convID)
-		if err != nil {
-			return fmt.Errorf("failed to fetch message history: %w", err)
-		}
-		defer rows.Close()
-
-		for rows.Next() {
-			var role, content string
-			if err := rows.Scan(&role, &content); err != nil {
-				return err
-			}
-			history = append(history, agentgateway.ChatMessage{Role: role, Content: content})
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("rows error in message history: %w", err)
-		}
-
-		// Reverse history to chronological order
-		for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
-			history[i], history[j] = history[j], history[i]
-		}
-
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("failed to commit history tx: %w", err)
-		}
+	// If already delivered, return nil
+	if existingStatus == "delivered" {
+		return nil
 	}
 
 	var reply string
 	var promptTok, compTok int
 	var usedModel string
 
-	// Check if outbox already has payload from a previous attempt
-	var existingPayload string
-	{
-		tx, err := w.db.Begin(ctx)
-		if err == nil {
-			_, _ = tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID)
-			_ = tx.QueryRow(ctx, `SELECT payload FROM outbound_deliveries WHERE inbound_message_id = $1 AND tenant_id = $2`, args.MessageID, args.TenantID).Scan(&existingPayload)
-			_ = tx.Commit(ctx)
-		}
-	}
+	if claimed {
+		// We claimed this task. Fetch history and call model.
+		var history []agentgateway.ChatMessage
+		{
+			tx, err := w.db.Begin(ctx)
+			if err != nil {
+				return fmt.Errorf("failed to begin history tx: %w", err)
+			}
+			defer func() {
+				_ = tx.Rollback(ctx)
+			}()
 
-	if existingPayload != "" {
-		reply = existingPayload
-		usedModel = w.primaryModel
-	} else {
-		// Step 3: Call model via AgentGateway OUTSIDE any open transaction
+			if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
+				return fmt.Errorf("failed to set tenant config: %w", err)
+			}
+
+			rows, err := tx.Query(ctx, `SELECT role, content FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 20`, convID)
+			if err != nil {
+				return fmt.Errorf("failed to fetch message history: %w", err)
+			}
+			defer rows.Close()
+
+			for rows.Next() {
+				var role, content string
+				if err := rows.Scan(&role, &content); err != nil {
+					return err
+				}
+				history = append(history, agentgateway.ChatMessage{Role: role, Content: content})
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("rows error in message history: %w", err)
+			}
+
+			// Reverse history to chronological order
+			for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
+				history[i], history[j] = history[j], history[i]
+			}
+
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("failed to commit history tx: %w", err)
+			}
+		}
+
+		// Call model OUTSIDE database transaction
 		var modelErr error
 		reply, promptTok, compTok, usedModel, modelErr = w.client.Complete(ctx, w.primaryModel, w.fallbackModel, history)
 		if modelErr != nil {
+			if txErr := w.updateOutboxStatus(ctx, args.TenantID, args.MessageID, "pending", ""); txErr != nil {
+				log.Printf("failed to reset outbox status after model error: %v", txErr)
+			}
 			return fmt.Errorf("model completion failed: %w", modelErr)
 		}
 
-		// Step 4: Persist assistant message, usage ledger, and outbox record atomically with race protection (unique constraint on inbound_message_id)
+		// Persist assistant message, usage ledger, and outbox payload atomically
 		tx, err := w.db.Begin(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to begin write tx: %w", err)
+			return fmt.Errorf("failed to begin persist tx: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() {
+			_ = tx.Rollback(ctx)
+		}()
 
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
 			return fmt.Errorf("failed to set tenant config: %w", err)
 		}
 
-		// Upsert / insert outbox record with UNIQUE constraint on inbound_message_id
-		var currentStatus string
-		err = tx.QueryRow(ctx, `
-			INSERT INTO outbound_deliveries (tenant_id, inbound_message_id, chat_id, payload, status)
-			VALUES ($1, $2, $3, $4, 'pending')
-			ON CONFLICT (inbound_message_id) DO UPDATE SET updated_at = NOW()
-			RETURNING status
-		`, args.TenantID, args.MessageID, args.ChatID, reply).Scan(&currentStatus)
+		// Update outbox record with payload and status 'pending'
+		_, err = tx.Exec(ctx, `
+			UPDATE outbound_deliveries
+			SET payload = $3, status = 'pending', updated_at = NOW()
+			WHERE inbound_message_id = $1 AND tenant_id = $2
+		`, args.MessageID, args.TenantID, reply)
 		if err != nil {
-			return fmt.Errorf("failed to upsert outbox record: %w", err)
+			return fmt.Errorf("failed to update outbox payload: %w", err)
 		}
 
-		if currentStatus == "delivered" {
-			if err := tx.Commit(ctx); err != nil {
-				return fmt.Errorf("failed to commit write tx: %w", err)
-			}
-			return nil
-		}
-
-		// Insert assistant response message if not already inserted
+		// Insert assistant response message
 		_, err = tx.Exec(ctx, `
 			INSERT INTO messages (conversation_id, user_id, tenant_id, role, content, metadata)
 			VALUES ($1, $2, $3, 'assistant', $4, jsonb_build_object('inbound_message_id', $5))
@@ -197,32 +194,89 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 		}
 
 		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("failed to commit write tx: %w", err)
+			return fmt.Errorf("failed to commit persist tx: %w", err)
 		}
+
+	} else {
+		// Another worker claimed or processed it. Check if payload is ready.
+		if existingPayload == "" {
+			return fmt.Errorf("outbox payload not yet ready (another worker is processing)")
+		}
+		reply = existingPayload
 	}
 
-	// Step 5: Send Telegram message and update outbox status upon success
+	// Step 2: Send Telegram message and update outbox status upon success
 	if w.botToken != "" && args.ChatID != "" {
 		if err := app.SendTelegramMessage(w.botToken, args.ChatID, reply); err != nil {
 			log.Printf("Failed to send telegram message (will retry): %v", err)
-			// Increment attempts and return error so River retries delivery
-			tx, bErr := w.db.Begin(ctx)
-			if bErr == nil {
-				_, _ = tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID)
-				_, _ = tx.Exec(ctx, "UPDATE outbound_deliveries SET attempts = attempts + 1, updated_at = NOW() WHERE inbound_message_id = $1 AND tenant_id = $2", args.MessageID, args.TenantID)
-				_ = tx.Commit(ctx)
+			if txErr := w.incrementOutboxAttempts(ctx, args.TenantID, args.MessageID); txErr != nil {
+				return fmt.Errorf("failed to increment outbox attempts: %w", txErr)
 			}
 			return err
 		}
 
-		// Mark outbox as delivered
-		tx, err := w.db.Begin(ctx)
-		if err == nil {
-			_, _ = tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID)
-			_, _ = tx.Exec(ctx, "UPDATE outbound_deliveries SET status = 'delivered', updated_at = NOW() WHERE inbound_message_id = $1 AND tenant_id = $2", args.MessageID, args.TenantID)
-			_ = tx.Commit(ctx)
+		if err := w.updateOutboxStatus(ctx, args.TenantID, args.MessageID, "delivered", reply); err != nil {
+			return fmt.Errorf("failed to mark outbox as delivered: %w", err)
 		}
 	}
 
 	return nil
+}
+
+func (w *ProcessMessageWorker) updateOutboxStatus(ctx context.Context, tenantID, messageID, status, payload string) error {
+	tx, err := w.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", tenantID); err != nil {
+		return err
+	}
+
+	if payload != "" {
+		_, err = tx.Exec(ctx, `
+			UPDATE outbound_deliveries
+			SET status = $3, payload = $4, updated_at = NOW()
+			WHERE inbound_message_id = $1 AND tenant_id = $2
+		`, messageID, tenantID, status, payload)
+	} else {
+		_, err = tx.Exec(ctx, `
+			UPDATE outbound_deliveries
+			SET status = $3, updated_at = NOW()
+			WHERE inbound_message_id = $1 AND tenant_id = $2
+		`, messageID, tenantID, status)
+	}
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (w *ProcessMessageWorker) incrementOutboxAttempts(ctx context.Context, tenantID, messageID string) error {
+	tx, err := w.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", tenantID); err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE outbound_deliveries
+		SET attempts = attempts + 1, updated_at = NOW()
+		WHERE inbound_message_id = $1 AND tenant_id = $2
+	`, messageID, tenantID)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
 }
