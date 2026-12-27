@@ -4,11 +4,11 @@
   "phase_status": "in_progress",
   "completed_milestones": [
     "Phase 0: Architecture validation & ADRs",
-    "Phase 1: Embedded migrations with go:embed, idempotent migration runner in transactions, non-superuser app role verification, skills/subscriptions RLS policies, NOLOGIN identity lookup owner, comprehensive cross-tenant integration tests, and GitHub Actions CI workflow."
+    "Phase 1: Embedded migrations with go:embed, idempotent migration runner in separate transactions, tables before grants, non-superuser/BYPASSRLS startup check, separate SELECT/INSERT/UPDATE/DELETE policies on skills with read-only global rows, NOLOGIN identity lookup owner with dedicated select policy, and comprehensive multi-table integration tests."
   ],
   "blocked_milestones": [],
   "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Awaiting GitHub Actions CI green run verification.",
-  "last_verified_commit": "pending"
+  "next_milestone": "Verify CI / local test run.",
+  "last_verified_commit": "4b3030f539aa24a7ce855dc60d846601d7d5e778"
 }
