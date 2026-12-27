@@ -12,10 +12,10 @@ import (
 )
 
 type ProcessMessageArgs struct {
-	TenantID string `json:"tenant_id"`
-	UserID   string `json:"user_id"`
-	ChatID   string `json:"chat_id"`
-	Text     string `json:"text"`
+	TenantID  string `json:"tenant_id"`
+	UserID    string `json:"user_id"`
+	ChatID    string `json:"chat_id"`
+	MessageID string `json:"message_id"`
 }
 
 func (ProcessMessageArgs) Kind() string { return "process_message" }
@@ -64,10 +64,11 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[ProcessM
 		}
 	}
 
-	// Store user message
-	_, err = tx.Exec(ctx, `INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'user', $4)`, convID, args.UserID, args.TenantID, args.Text)
+	// Fetch message content securely from PostgreSQL using MessageID
+	var text string
+	err = tx.QueryRow(ctx, `SELECT content FROM messages WHERE id = $1 AND tenant_id = $2`, args.MessageID, args.TenantID).Scan(&text)
 	if err != nil {
-		return fmt.Errorf("failed to store user message: %w", err)
+		return fmt.Errorf("failed to retrieve stored user message: %w", err)
 	}
 
 	// Retrieve last 20 messages for context
@@ -102,13 +103,13 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[ProcessM
 		return fmt.Errorf("failed to store assistant message: %w", err)
 	}
 
-	// Record usage & cost in usage_ledger
+	// Record usage & cost in usage_ledger (propagate error strictly)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO usage_ledger (tenant_id, user_id, provider, model, prompt_tokens, completion_tokens, cost_usd)
 		VALUES ($1, $2, 'agentgateway', $3, $4, $5, 0.001)
 	`, args.TenantID, args.UserID, usedModel, promptTok, compTok)
 	if err != nil {
-		log.Printf("Failed to record usage ledger: %v", err)
+		return fmt.Errorf("failed to record usage ledger: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
