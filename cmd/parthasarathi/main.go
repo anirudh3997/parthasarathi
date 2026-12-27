@@ -110,9 +110,18 @@ func main() {
 
 	case "serve":
 		log.Println("Connecting to PostgreSQL as app role...")
-		pool, err := postgres.NewPool(context.Background(), databaseURL)
+		var pool *pgxpool.Pool
+		var err error
+		for i := 0; i < 20; i++ {
+			pool, err = postgres.NewPool(context.Background(), databaseURL)
+			if err == nil {
+				break
+			}
+			log.Printf("Database connection attempt %d failed (%v), retrying in 2s...", i+1, err)
+			time.Sleep(2 * time.Second)
+		}
 		if err != nil {
-			log.Fatalf("FATAL: failed to connect to database: %v", err)
+			log.Fatalf("FATAL: failed to connect to database after retries: %v", err)
 		}
 		defer pool.Close()
 
@@ -141,9 +150,18 @@ func main() {
 
 	case "worker":
 		log.Println("Starting Parthasarathi River worker...")
-		pool, err := postgres.NewPool(context.Background(), databaseURL)
+		var pool *pgxpool.Pool
+		var err error
+		for i := 0; i < 20; i++ {
+			pool, err = postgres.NewPool(context.Background(), databaseURL)
+			if err == nil {
+				break
+			}
+			log.Printf("Database connection attempt %d failed (%v), retrying in 2s...", i+1, err)
+			time.Sleep(2 * time.Second)
+		}
 		if err != nil {
-			log.Fatalf("FATAL: failed to connect to database: %v", err)
+			log.Fatalf("FATAL: failed to connect to database after retries: %v", err)
 		}
 		defer pool.Close()
 
