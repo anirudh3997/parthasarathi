@@ -40,10 +40,12 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 			END IF;
 			IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parthasarathi_app') THEN
 				CREATE ROLE parthasarathi_app LOGIN PASSWORD '%s';
+			ELSE
+				ALTER ROLE parthasarathi_app PASSWORD '%s';
 			END IF;
 		END
 		$$;
-	`, appUserPassword)
+	`, appUserPassword, appUserPassword)
 
 	if _, err := db.ExecContext(ctx, setupRolesSQL); err != nil {
 		return fmt.Errorf("failed to setup database roles: %w", err)
