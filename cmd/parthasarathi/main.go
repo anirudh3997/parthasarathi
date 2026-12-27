@@ -15,6 +15,7 @@ import (
 	"github.com/anirudh3997/parthasarathi/internal/adapters/server"
 	"github.com/anirudh3997/parthasarathi/internal/adapters/worker"
 	"github.com/anirudh3997/parthasarathi/internal/app"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 )
