@@ -2,120 +2,166 @@ package postgres
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestPostgresRLSAndTenantIsolationComprehensive(t *testing.T) {
-	databaseURL := os.Getenv("TEST_DATABASE_URL")
-	if databaseURL == "" {
-		databaseURL = "postgres://postgres:postgrespassword@localhost:5432/parthasarathi?sslmode=disable"
-	}
+type tenant struct{ id, user, conv, exec string }
 
+var inserts = []struct {
+	table string
+	sql   string
+	args  func(tenant) []any
+}{
+	{"tenants", `INSERT INTO tenants (id, name) VALUES ($1, 't')`, func(t tenant) []any { return []any{t.id} }},
+	{"users", `INSERT INTO users (id, tenant_id) VALUES ($1, $2)`, func(t tenant) []any { return []any{t.user, t.id} }},
+	{"identities", `INSERT INTO identities (user_id, tenant_id, provider, provider_user_id) VALUES ($1, $2, 'telegram', $3)`, func(t tenant) []any { return []any{t.user, t.id, t.user} }},
+	{"connections", `INSERT INTO connections (user_id, tenant_id, provider, credentials_enc) VALUES ($1, $2, 'p', 'x')`, func(t tenant) []any { return []any{t.user, t.id} }},
+	{"conversations", `INSERT INTO conversations (id, user_id, tenant_id) VALUES ($1, $2, $3)`, func(t tenant) []any { return []any{t.conv, t.user, t.id} }},
+	{"messages", `INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'user', 'hi')`, func(t tenant) []any { return []any{t.conv, t.user, t.id} }},
+	{"inbound_updates", `INSERT INTO inbound_updates (tenant_id, source, update_id, payload) VALUES ($1, 'telegram', $2, '{}')`, func(t tenant) []any { return []any{t.id, t.conv} }},
+	{"usage_ledger", `INSERT INTO usage_ledger (tenant_id, user_id, provider, model) VALUES ($1, $2, 'p', 'm')`, func(t tenant) []any { return []any{t.id, t.user} }},
+	{"audit_log", `INSERT INTO audit_log (tenant_id, user_id, action) VALUES ($1, $2, 'a')`, func(t tenant) []any { return []any{t.id, t.user} }},
+	{"executions", `INSERT INTO executions (id, tenant_id, user_id, agent_id) VALUES ($1, $2, $3, gen_random_uuid())`, func(t tenant) []any { return []any{t.exec, t.id, t.user} }},
+	{"tasks", `INSERT INTO tasks (execution_id, tenant_id, objective) VALUES ($1, $2, 'o')`, func(t tenant) []any { return []any{t.exec, t.id} }},
+	{"skills", `INSERT INTO skills (tenant_id, name, description, content) VALUES ($1, 'n', 'd', 'c')`, func(t tenant) []any { return []any{t.id} }},
+	{"subscriptions", `INSERT INTO subscriptions (tenant_id) VALUES ($1)`, func(t tenant) []any { return []any{t.id} }},
+}
+
+func TestTenantIsolationOnPostgres(t *testing.T) {
 	ctx := context.Background()
-
-	appPassword := os.Getenv("APP_DB_PASSWORD")
-	if appPassword == "" {
-		appPassword = "app_secure_password"
+	adminURL := os.Getenv("TEST_DATABASE_URL")
+	if adminURL == "" {
+		adminURL = "postgres://postgres:postgrespassword@localhost:5432/parthasarathi?sslmode=disable"
 	}
-
-	// 1. Run migrations twice (test idempotency and embedded migration runner)
-	if err := RunMigrations(ctx, databaseURL, appPassword); err != nil {
-		t.Fatalf("failed to run migrations first time: %v", err)
+	password := os.Getenv("APP_DB_PASSWORD")
+	if password == "" {
+		password = "app_secure_password"
 	}
-	if err := RunMigrations(ctx, databaseURL, appPassword); err != nil {
-		t.Fatalf("failed to run migrations second time (idempotency check): %v", err)
-	}
-
-	// 2. Connect as app role
-	appConnURL := fmt.Sprintf("postgres://parthasarathi_app:%s@localhost:5432/parthasarathi?sslmode=disable", appPassword)
-	pool, err := NewPool(ctx, appConnURL)
-	if err != nil {
-		t.Fatalf("failed to connect as app role: %v", err)
-	}
-	defer pool.Close()
-
-	// 3. Verify app role is NOT superuser and does NOT have BYPASSRLS
-	var rolsuper, rolbypassrls bool
-	err = pool.QueryRow(ctx, "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'parthasarathi_app'").Scan(&rolsuper, &rolbypassrls)
-	if err != nil {
-		t.Fatalf("failed to check app role attributes: %v", err)
-	}
-	if rolsuper || rolbypassrls {
-		t.Fatalf("SECURITY VIOLATION: parthasarathi_app is superuser (%v) or has BYPASSRLS (%v)", rolsuper, rolbypassrls)
-	}
-
-	// 4. Create Tenant A and Tenant B using generated random UUIDs
-	var tenantAID, tenantBID string
-	err = pool.QueryRow(ctx, "INSERT INTO tenants (name) VALUES ('Tenant A') RETURNING id::text").Scan(&tenantAID)
-	if err != nil {
-		t.Fatalf("failed to create tenant A: %v", err)
-	}
-
-	err = pool.QueryRow(ctx, "INSERT INTO tenants (name) VALUES ('Tenant B') RETURNING id::text").Scan(&tenantBID)
-	if err != nil {
-		t.Fatalf("failed to create tenant B: %v", err)
-	}
-
-	// 5. Test Cross-Tenant Attacks and CRUD on every table inside Tenant A context
-	err = WithTenantContext(ctx, pool, tenantAID, func(ctx context.Context, tx pgx.Tx) error {
-		// Users
-		var userID string
-		err := tx.QueryRow(ctx, "INSERT INTO users (tenant_id, email, display_name) VALUES ($1, 'alice@a.com', 'Alice') RETURNING id::text", tenantAID).Scan(&userID)
-		if err != nil {
-			return fmt.Errorf("failed to insert user: %w", err)
+	for range 2 {
+		if err := RunMigrations(ctx, adminURL, password); err != nil {
+			t.Fatalf("migrate: %v", err)
 		}
+	}
 
-		// Attack: insert into Tenant B using nested savepoint
-		if _, err := tx.Exec(ctx, "SAVEPOINT attack_user"); err == nil {
-			_, err = tx.Exec(ctx, "INSERT INTO users (tenant_id, email, display_name) VALUES ($1, 'bad@b.com', 'Bad')", tenantBID)
-			if err == nil {
-				t.Errorf("SECURITY ATTACK SUCCEEDED: Tenant A inserted user into Tenant B")
+	admin, err := NewPool(ctx, adminURL)
+	must(t, err)
+	defer admin.Close()
+
+	cfg, err := pgxpool.ParseConfig(adminURL)
+	must(t, err)
+	cfg.ConnConfig.User, cfg.ConnConfig.Password = "parthasarathi_app", password
+	cfg.MaxConns = 1
+	app, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	defer app.Close()
+
+	newID := func() (id string) {
+		must(t, admin.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&id))
+		return id
+	}
+	a := tenant{newID(), newID(), newID(), newID()}
+	b := tenant{newID(), newID(), newID(), newID()}
+
+	rows, err := admin.Query(ctx, "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'")
+	must(t, err)
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	for _, name := range tables {
+		covered := slices.ContainsFunc(inserts, func(i struct {
+			table string
+			sql   string
+			args  func(tenant) []any
+		}) bool {
+			return i.table == name
+		})
+		if !covered {
+			t.Errorf("table %s has no isolation test", name)
+		}
+	}
+
+	for _, who := range []tenant{a, b} {
+		must(t, WithTenantContext(ctx, app, who.id, func(ctx context.Context, tx pgx.Tx) error {
+			for _, i := range inserts {
+				if i.table == "subscriptions" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, i.sql, i.args(who)...); err != nil {
+					t.Fatalf("seed %s: %v", i.table, err)
+				}
 			}
-			_, _ = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT attack_user")
-		}
+			return nil
+		}))
+		_, err := admin.Exec(ctx, "INSERT INTO subscriptions (tenant_id) VALUES ($1)", who.id)
+		must(t, err)
+	}
+	var globalSkill string
+	must(t, admin.QueryRow(ctx, "INSERT INTO skills (name, description, content) VALUES ('g', 'd', 'curated') RETURNING id::text").Scan(&globalSkill))
+	defer admin.Exec(ctx, "DELETE FROM skills WHERE id = $1", globalSkill)
 
-		// Conversations
-		var convID string
-		err = tx.QueryRow(ctx, "INSERT INTO conversations (user_id, tenant_id, title) VALUES ($1, $2, 'Chat A') RETURNING id::text", userID, tenantAID).Scan(&convID)
-		if err != nil {
-			return fmt.Errorf("failed to insert conversation: %w", err)
-		}
-
-		// Messages
-		_, err = tx.Exec(ctx, "INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'user', 'hello')", convID, userID, tenantAID)
-		if err != nil {
-			return fmt.Errorf("failed to insert message: %w", err)
-		}
-
-		// Executions
-		var execID string
-		err = tx.QueryRow(ctx, "INSERT INTO executions (tenant_id, user_id, agent_id, status) VALUES ($1, $2, uuid_generate_v4(), 'queued') RETURNING id::text", tenantAID, userID).Scan(&execID)
-		if err != nil {
-			return fmt.Errorf("failed to insert execution: %w", err)
-		}
-
-		// Tasks
-		_, err = tx.Exec(ctx, "INSERT INTO tasks (execution_id, tenant_id, objective) VALUES ($1, $2, 'Test task')", execID, tenantAID)
-		if err != nil {
-			return fmt.Errorf("failed to insert task: %w", err)
-		}
-
-		// Subscriptions read-only check (using nested savepoint)
-		if _, err := tx.Exec(ctx, "SAVEPOINT attack_sub"); err == nil {
-			_, err = tx.Exec(ctx, "INSERT INTO subscriptions (tenant_id, plan_name) VALUES ($1, 'enterprise')", tenantAID)
-			if err == nil {
-				t.Errorf("SECURITY VIOLATION: parthasarathi_app was able to INSERT into subscriptions")
+	must(t, WithTenantContext(ctx, app, a.id, func(ctx context.Context, tx pgx.Tx) error {
+		blocked := func(label, sql string, args ...any) {
+			sp, err := tx.Begin(ctx)
+			must(t, err)
+			defer sp.Rollback(ctx)
+			tag, err := sp.Exec(ctx, sql, args...)
+			var pgErr *pgconn.PgError
+			switch {
+			case err == nil && tag.RowsAffected() == 0:
+			case errors.As(err, &pgErr) && pgErr.Code == "42501":
+			default:
+				t.Errorf("%s not blocked: rows=%d err=%v", label, tag.RowsAffected(), err)
 			}
-			_, _ = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT attack_sub")
 		}
-
+		for _, i := range inserts {
+			col := "tenant_id"
+			if i.table == "tenants" {
+				col = "id"
+			}
+			var own, other int
+			must(t, tx.QueryRow(ctx, "SELECT count(*) FILTER (WHERE "+col+" = $1), count(*) FILTER (WHERE "+col+" = $2) FROM "+i.table, a.id, b.id).Scan(&own, &other))
+			if own == 0 || other != 0 {
+				t.Errorf("%s: tenant A sees %d own and %d of tenant B", i.table, own, other)
+			}
+			blocked(i.table+" update", "UPDATE "+i.table+" SET "+col+" = "+col+" WHERE "+col+" = $1", b.id)
+			blocked(i.table+" delete", "DELETE FROM "+i.table+" WHERE "+col+" = $1", b.id)
+			victim := b
+			if i.table == "tenants" {
+				victim.id = newID()
+			}
+			blocked(i.table+" insert", i.sql, i.args(victim)...)
+		}
+		blocked("global skill update", "UPDATE skills SET content = 'x' WHERE id = $1", globalSkill)
+		blocked("global skill delete", "DELETE FROM skills WHERE id = $1", globalSkill)
+		blocked("global skill insert", "INSERT INTO skills (name, description, content) VALUES ('n', 'd', 'c')")
+		blocked("own audit update", "UPDATE audit_log SET action = 'x'")
+		blocked("own audit delete", "DELETE FROM audit_log")
+		blocked("own subscription update", "UPDATE subscriptions SET monthly_token_allowance = 999999999")
+		blocked("migration history", "DELETE FROM schema_migrations")
 		return nil
-	})
+	}))
+
+	var visible int
+	must(t, app.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&visible))
+	if visible != 0 {
+		t.Errorf("tenant context leaked to the next use of the connection: %d users", visible)
+	}
+	var found string
+	must(t, app.QueryRow(ctx, "SELECT tenant_id::text FROM lookup_identity_tenant('telegram', $1)", b.user).Scan(&found))
+	if found != b.id {
+		t.Errorf("identity lookup returned %s", found)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
 	if err != nil {
-		t.Fatalf("tenant isolation attack test failed: %v", err)
+		t.Fatal(err)
 	}
 }
