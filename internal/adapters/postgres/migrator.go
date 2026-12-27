@@ -142,7 +142,7 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 		defer pgxPool.Close()
 		riverDriver := riverpgxv5.New(pgxPool)
 		riverMigrator, err := rivermigrate.New(riverDriver, &rivermigrate.Config{
-			SchemaName: "river",
+			Schema: "river",
 		})
 		if err == nil {
 			_, _ = riverMigrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
