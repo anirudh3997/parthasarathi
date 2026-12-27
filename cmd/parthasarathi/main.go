@@ -38,7 +38,7 @@ func main() {
 		log.Println("Running database migrations...")
 		appPassword := os.Getenv("APP_DB_PASSWORD")
 		if appPassword == "" {
-			appPassword = "app_secure_password"
+			log.Fatal("FATAL: APP_DB_PASSWORD environment variable is required")
 		}
 		if err := postgres.RunMigrations(ctx, databaseURL, appPassword); err != nil {
 			log.Fatalf("FATAL: migration failed: %v", err)

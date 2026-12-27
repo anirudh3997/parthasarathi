@@ -15,6 +15,9 @@ import (
 var migrationFiles embed.FS
 
 func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword string) error {
+	if appUserPassword == "" {
+		return fmt.Errorf("FATAL: appUserPassword (APP_DB_PASSWORD) is required")
+	}
 	db, err := sql.Open("pgx", adminConnURL)
 	if err != nil {
 		return fmt.Errorf("failed to open admin db connection: %w", err)
