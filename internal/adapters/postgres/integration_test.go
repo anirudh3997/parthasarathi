@@ -33,6 +33,7 @@ var inserts = []struct {
 	{"tasks", `INSERT INTO tasks (execution_id, tenant_id, objective) VALUES ($1, $2, 'o')`, func(t tenant) []any { return []any{t.exec, t.id} }},
 	{"skills", `INSERT INTO skills (tenant_id, name, description, content) VALUES ($1, 'n', 'd', 'c')`, func(t tenant) []any { return []any{t.id} }},
 	{"subscriptions", `INSERT INTO subscriptions (tenant_id) VALUES ($1)`, func(t tenant) []any { return []any{t.id} }},
+	{"outbound_deliveries", `INSERT INTO outbound_deliveries (tenant_id, inbound_message_id, chat_id, payload) VALUES ($1, gen_random_uuid(), '123', 'hello')`, func(t tenant) []any { return []any{t.id} }},
 }
 
 func TestTenantIsolationOnPostgres(t *testing.T) {
