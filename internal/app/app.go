@@ -84,7 +84,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !allowed {
+	if !allowed || len(s.cfg.AllowedUsers) == 0 {
 		http.Error(w, "User not allowed", http.StatusForbidden)
 		return
 	}
