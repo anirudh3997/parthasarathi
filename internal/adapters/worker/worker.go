@@ -2,12 +2,14 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
 	"github.com/anirudh3997/parthasarathi/internal/app"
 	"github.com/anirudh3997/parthasarathi/internal/domain"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 )
@@ -39,15 +41,15 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 	var existingStatus string
 	var claimed bool
 
-	// Step 1: Claim outbox slot atomically before calling model to prevent concurrent model call race
+	// Step 1: Lease-based claim / upsert atomically before calling model
 	{
 		tx, err := w.db.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to begin claim tx: %w", err)
 		}
 		defer func() {
-			if pErr := tx.Rollback(ctx); pErr != nil && err == nil {
-				// rollback error if tx wasn't committed
+			if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+				log.Printf("rollback error: %v", rbErr)
 			}
 		}()
 
@@ -64,24 +66,43 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			}
 		}
 
-		// Try inserting outbox record with status 'processing'
+		// Attempt lease claim / upsert with expiry for active processing locks (2 minutes)
 		err = tx.QueryRow(ctx, `
 			INSERT INTO outbound_deliveries (tenant_id, inbound_message_id, chat_id, payload, status)
 			VALUES ($1, $2, $3, '', 'processing')
-			ON CONFLICT (inbound_message_id) DO NOTHING
-			RETURNING status
-		`, args.TenantID, args.MessageID, args.ChatID).Scan(&existingStatus)
+			ON CONFLICT (inbound_message_id) DO UPDATE
+			SET status = 'processing', updated_at = NOW()
+			WHERE outbound_deliveries.status IN ('pending', 'failed')
+			   OR (outbound_deliveries.status = 'processing' AND outbound_deliveries.updated_at < NOW() - INTERVAL '2 minutes')
+			RETURNING status, payload
+		`, args.TenantID, args.MessageID, args.ChatID).Scan(&existingStatus, &existingPayload)
 
 		if err == nil {
-			claimed = true
-		} else {
-			// Already exists, fetch current status and payload
+			if existingStatus == "delivered" {
+				if err := tx.Commit(ctx); err != nil {
+					return fmt.Errorf("failed to commit claim tx: %w", err)
+				}
+				return nil
+			}
+			if existingPayload == "" {
+				claimed = true
+			}
+		} else if errors.Is(err, pgx.ErrNoRows) {
+			// Row exists and is currently locked by another active worker (processing within lease) or delivered
 			err = tx.QueryRow(ctx, `
 				SELECT status, payload FROM outbound_deliveries WHERE inbound_message_id = $1 AND tenant_id = $2
 			`, args.MessageID, args.TenantID).Scan(&existingStatus, &existingPayload)
 			if err != nil {
-				return fmt.Errorf("failed to fetch existing outbox record: %w", err)
+				return fmt.Errorf("failed to fetch locked outbox record: %w", err)
 			}
+			if existingStatus == "delivered" {
+				if err := tx.Commit(ctx); err != nil {
+					return fmt.Errorf("failed to commit claim tx: %w", err)
+				}
+				return nil
+			}
+		} else {
+			return fmt.Errorf("failed to claim outbox slot: %w", err)
 		}
 
 		if err := tx.Commit(ctx); err != nil {
@@ -89,7 +110,6 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 		}
 	}
 
-	// If already delivered, return nil
 	if existingStatus == "delivered" {
 		return nil
 	}
@@ -99,7 +119,7 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 	var usedModel string
 
 	if claimed {
-		// We claimed this task. Fetch history and call model.
+		// We hold the processing lease. Fetch history and call model.
 		var history []agentgateway.ChatMessage
 		{
 			tx, err := w.db.Begin(ctx)
@@ -107,7 +127,9 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 				return fmt.Errorf("failed to begin history tx: %w", err)
 			}
 			defer func() {
-				_ = tx.Rollback(ctx)
+				if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+					log.Printf("rollback error: %v", rbErr)
+				}
 			}()
 
 			if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
@@ -131,7 +153,6 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 				return fmt.Errorf("rows error in message history: %w", err)
 			}
 
-			// Reverse history to chronological order
 			for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
 				history[i], history[j] = history[j], history[i]
 			}
@@ -157,14 +178,15 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			return fmt.Errorf("failed to begin persist tx: %w", err)
 		}
 		defer func() {
-			_ = tx.Rollback(ctx)
+			if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+				log.Printf("rollback error: %v", rbErr)
+			}
 		}()
 
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", args.TenantID); err != nil {
 			return fmt.Errorf("failed to set tenant config: %w", err)
 		}
 
-		// Update outbox record with payload and status 'pending'
 		_, err = tx.Exec(ctx, `
 			UPDATE outbound_deliveries
 			SET payload = $3, status = 'pending', updated_at = NOW()
@@ -174,7 +196,6 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			return fmt.Errorf("failed to update outbox payload: %w", err)
 		}
 
-		// Insert assistant response message
 		_, err = tx.Exec(ctx, `
 			INSERT INTO messages (conversation_id, user_id, tenant_id, role, content, metadata)
 			VALUES ($1, $2, $3, 'assistant', $4, jsonb_build_object('inbound_message_id', $5))
@@ -184,7 +205,6 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			return fmt.Errorf("failed to store assistant message: %w", err)
 		}
 
-		// Record usage ledger
 		_, err = tx.Exec(ctx, `
 			INSERT INTO usage_ledger (tenant_id, user_id, provider, model, prompt_tokens, completion_tokens, cost_usd)
 			VALUES ($1, $2, 'agentgateway', $3, $4, $5, 0.001)
@@ -198,7 +218,6 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 		}
 
 	} else {
-		// Another worker claimed or processed it. Check if payload is ready.
 		if existingPayload == "" {
 			return fmt.Errorf("outbox payload not yet ready (another worker is processing)")
 		}
@@ -229,7 +248,9 @@ func (w *ProcessMessageWorker) updateOutboxStatus(ctx context.Context, tenantID,
 		return err
 	}
 	defer func() {
-		_ = tx.Rollback(ctx)
+		if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			log.Printf("rollback error: %v", rbErr)
+		}
 	}()
 
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", tenantID); err != nil {
@@ -262,7 +283,9 @@ func (w *ProcessMessageWorker) incrementOutboxAttempts(ctx context.Context, tena
 		return err
 	}
 	defer func() {
-		_ = tx.Rollback(ctx)
+		if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			log.Printf("rollback error: %v", rbErr)
+		}
 	}()
 
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", tenantID); err != nil {

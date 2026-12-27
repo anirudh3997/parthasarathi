@@ -39,12 +39,12 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 				CREATE ROLE parthasarathi_migrator LOGIN PASSWORD 'migrator_secure_pass';
 			END IF;
 			IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parthasarathi_app') THEN
-				CREATE ROLE parthasarathi_app LOGIN PASSWORD %L;
+				CREATE ROLE parthasarathi_app LOGIN PASSWORD %s;
 			END IF;
 		END
 		$$;
-		ALTER ROLE parthasarathi_app PASSWORD %L;
-	`, appUserPassword, appUserPassword)
+		ALTER ROLE parthasarathi_app PASSWORD %s;
+	`, quoteLiteral(appUserPassword), quoteLiteral(appUserPassword))
 
 	if _, err := db.ExecContext(ctx, setupRolesSQL); err != nil {
 		return fmt.Errorf("failed to setup database roles: %w", err)
@@ -157,6 +157,10 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 	}
 
 	return nil
+}
+
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func VerifyNonSuperuser(ctx context.Context, db *sql.DB) error {
