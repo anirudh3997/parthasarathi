@@ -4,10 +4,11 @@
   "phase_status": "in_progress",
   "completed_milestones": [
     "Phase 0: Architecture validation & ADRs",
-    "Phase 1: Embedded migrations with go:embed, idempotent migration runner in separate transactions, tables before grants, non-superuser/BYPASSRLS startup check, separate SELECT/INSERT/UPDATE/DELETE policies on skills with read-only global rows, NOLOGIN identity lookup owner with dedicated select policy, and comprehensive multi-table integration tests."
+    "Phase 1: In progress - fixing migration grant order, transaction savepoints for attacks, and CI validation."
   ],
-  "blocked_milestones": [],
-  "failed_tests": [],
+  "failed_tests": [
+    "TestPostgresRLSAndTenantIsolationComprehensive (prior failure on schema_migrations grant order and transaction abort on attack assertion)"
+  ],
   "decisions_pending": [],
   "next_milestone": "Verify CI / local test run.",
   "last_verified_commit": "4b3030f539aa24a7ce855dc60d846601d7d5e778"

@@ -37,14 +37,6 @@ func RunMigrations(ctx context.Context, adminConnURL string, appUserPassword str
 			END IF;
 		END
 		$$;
-		
-		GRANT CONNECT ON DATABASE parthasarathi TO parthasarathi_app;
-		GRANT USAGE ON SCHEMA public TO parthasarathi_app;
-		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parthasarathi_app;
-		ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO parthasarathi_app;
-
-		REVOKE INSERT, UPDATE, DELETE ON subscriptions FROM parthasarathi_app;
-		GRANT SELECT ON subscriptions TO parthasarathi_app;
 	`, appUserPassword)
 
 	if _, err := db.ExecContext(ctx, setupRolesSQL); err != nil {
