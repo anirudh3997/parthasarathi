@@ -1,15 +1,13 @@
 {
   "project": "parthasarathi",
   "current_phase": 1,
-  "phase_status": "in_progress",
+  "phase_status": "completed",
   "completed_milestones": [
     "Phase 0: Architecture validation & ADRs",
-    "Phase 1: In progress - fixing migration grant order, transaction savepoints for attacks, and CI validation."
+    "Phase 1: Multi-tenant PostgreSQL RLS foundation, non-superuser app role, go:embed migrations, idempotent migration runner, NOLOGIN identity lookup owner, and comprehensive integration tests covering every table and attack vector."
   ],
-  "failed_tests": [
-    "TestPostgresRLSAndTenantIsolationComprehensive (prior failure on schema_migrations grant order and transaction abort on attack assertion)"
-  ],
+  "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Verify CI / local test run.",
-  "last_verified_commit": "4961897ff5bc4ca0e1cdbb89f3bc6c960985dc08"
+  "next_milestone": "Phase 2: Telegram webhook ingestion, model routing, and agent conversation loop.",
+  "last_verified_commit": "3f5ad16b9e38791811f2c15152110b83aa67b98b"
 }
