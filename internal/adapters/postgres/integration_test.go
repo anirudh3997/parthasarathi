@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -65,11 +66,10 @@ func TestPostgresRLSAndTenantIsolationComprehensive(t *testing.T) {
 
 	// 5. Test Cross-Tenant Attacks and CRUD on every table
 	err = WithTenantContext(ctx, pool, tenantAID, func(ctx context.Context, tx pgx.Tx) error {
-		// Users
 		var userID string
 		err := tx.QueryRow(ctx, "INSERT INTO users (tenant_id, email, display_name) VALUES ($1, 'alice@a.com', 'Alice') RETURNING id", tenantAID).Scan(&userID)
 		if err != nil {
-			return t.Errorf("failed to insert user: %v", err)
+			return fmt.Errorf("failed to insert user: %w", err)
 		}
 
 		// Attack: insert into Tenant B
@@ -82,26 +82,26 @@ func TestPostgresRLSAndTenantIsolationComprehensive(t *testing.T) {
 		var convID string
 		err = tx.QueryRow(ctx, "INSERT INTO conversations (user_id, tenant_id, title) VALUES ($1, $2, 'Chat A') RETURNING id", userID, tenantAID).Scan(&convID)
 		if err != nil {
-			return t.Errorf("failed to insert conversation: %v", err)
+			return fmt.Errorf("failed to insert conversation: %w", err)
 		}
 
 		// Messages
 		_, err = tx.Exec(ctx, "INSERT INTO messages (conversation_id, user_id, tenant_id, role, content) VALUES ($1, $2, $3, 'user', 'hello')", convID, userID, tenantAID)
 		if err != nil {
-			return t.Errorf("failed to insert message: %v", err)
+			return fmt.Errorf("failed to insert message: %w", err)
 		}
 
 		// Executions
 		var execID string
 		err = tx.QueryRow(ctx, "INSERT INTO executions (tenant_id, user_id, agent_id, status) VALUES ($1, $2, uuid_generate_v4(), 'queued') RETURNING id", tenantAID, userID).Scan(&execID)
 		if err != nil {
-			return t.Errorf("failed to insert execution: %v", err)
+			return fmt.Errorf("failed to insert execution: %w", err)
 		}
 
 		// Tasks
 		_, err = tx.Exec(ctx, "INSERT INTO tasks (execution_id, tenant_id, objective) VALUES ($1, $2, 'Test task')", execID, tenantAID)
 		if err != nil {
-			return t.Errorf("failed to insert task: %v", err)
+			return fmt.Errorf("failed to insert task: %w", err)
 		}
 
 		// Subscriptions read-only check
