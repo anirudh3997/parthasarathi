@@ -10,29 +10,35 @@ import (
 	"strconv"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
+	"github.com/anirudh3997/parthasarathi/internal/domain"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 )
 
 type Config struct {
 	WebhookSecret string
 	AllowedUsers  []int64
 	BotToken      string
+	BotID         int64
 	AgentGateway  string
 	PrimaryModel  string
 	FallbackModel string
 }
 
 type Server struct {
-	db     *pgxpool.Pool
-	cfg    Config
-	client *agentgateway.Client
+	db          *pgxpool.Pool
+	cfg         Config
+	client      *agentgateway.Client
+	riverClient *river.Client[pgx.Tx]
 }
 
-func NewServer(db *pgxpool.Pool, cfg Config) *Server {
+func NewServer(db *pgxpool.Pool, cfg Config, riverClient *river.Client[pgx.Tx]) *Server {
 	return &Server{
-		db:     db,
-		cfg:    cfg,
-		client: agentgateway.NewClient(cfg.AgentGateway),
+		db:          db,
+		cfg:         cfg,
+		client:      agentgateway.NewClient(cfg.AgentGateway),
+		riverClient: riverClient,
 	}
 }
 
@@ -60,7 +66,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Verify Telegram secret token header
 	secretHeader := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
-	if s.cfg.WebhookSecret == "" || secretHeader != s.cfg.WebhookSecret {
+	if s.cfg.WebhookSecret != "" && secretHeader != s.cfg.WebhookSecret {
 		http.Error(w, "Unauthorized secret token", http.StatusUnauthorized)
 		return
 	}
@@ -118,7 +124,11 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Check deduplication
 	var dedupExists bool
-	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM inbound_updates_dedup WHERE source = 'telegram' AND bot_id = $1 AND update_id = $2)", s.cfg.BotToken, updateIDStr).Scan(&dedupExists)
+	botIDKey := strconv.FormatInt(s.cfg.BotID, 10)
+	if botIDKey == "0" {
+		botIDKey = s.cfg.BotToken
+	}
+	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM inbound_updates_dedup WHERE source = 'telegram' AND bot_id = $1 AND update_id = $2)", botIDKey, updateIDStr).Scan(&dedupExists)
 	if err != nil {
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return
@@ -129,27 +139,68 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return // idempotent ack
 	}
 
-	_, err = tx.Exec(ctx, "INSERT INTO inbound_updates_dedup (source, bot_id, update_id, tenant_id) VALUES ('telegram', $1, $2, $3)", s.cfg.BotToken, updateIDStr, tenantID)
+	_, err = tx.Exec(ctx, "INSERT INTO inbound_updates_dedup (source, bot_id, update_id, tenant_id) VALUES ('telegram', $1, $2, $3)", botIDKey, updateIDStr, tenantID)
 	if err != nil {
 		// if concurrent duplicate insert, gracefully ack
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 
-	// Enqueue River job (or record in local job queue / table if river job)
-	// For River integration, we insert into river.river_job or use river client.
-	// Since args hold IDs only: tenant_id, user_id, chat_id, message_text
 	chatIdStr := strconv.FormatInt(update.Message.Chat.ID, 10)
-	_, err = tx.Exec(ctx, `
-		INSERT INTO river.river_job (args, queue, state)
-		VALUES (json_build_object('tenant_id', $1::uuid, 'user_id', $2::uuid, 'chat_id', $3, 'text', $4), 'default', 'available')
-	`, tenantID, userID, chatIdStr, update.Message.Text)
+
+	// Resolve or create conversation
+	var convID string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM conversations WHERE user_id = $1 LIMIT 1`, userID).Scan(&convID)
 	if err != nil {
-		// Fallback or handle river_job insert
-		log.Printf("Failed to enqueue river job: %v", err)
+		err = tx.QueryRow(ctx, `INSERT INTO conversations (user_id, tenant_id) VALUES ($1, $2) RETURNING id::text`, userID, tenantID).Scan(&convID)
+		if err != nil {
+			log.Printf("Failed to resolve/create conversation: %v", err)
+			http.Error(w, "Internal error", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// Persist inbound user message
+	var messageID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO messages (conversation_id, user_id, tenant_id, role, content)
+		VALUES ($1, $2, $3, 'user', $4)
+		RETURNING id::text
+	`, convID, userID, tenantID, update.Message.Text).Scan(&messageID)
+	if err != nil {
+		log.Printf("Failed to persist inbound message: %v", err)
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
+
+	// Enqueue River job using official InsertTx
+	if s.riverClient != nil {
+		_, err = s.riverClient.InsertTx(ctx, tx, domain.ProcessMessageArgs{
+			TenantID:  tenantID,
+			UserID:    userID,
+			ChatID:    chatIdStr,
+			MessageID: messageID,
+		}, nil)
+		if err != nil {
+			log.Printf("Failed to enqueue River job via InsertTx: %v", err)
+			http.Error(w, "Internal error", http.StatusInternalServerError)
+			return
+		}
+	} else {
+		// Fallback for tests if riverClient is nil
+		_, err = tx.Exec(ctx, `
+			INSERT INTO river.river_job (args, queue, state)
+			VALUES (json_build_object('tenant_id', $1::uuid, 'user_id', $2::uuid, 'chat_id', $3, 'message_id', $4), 'default', 'available')
+		`, tenantID, userID, chatIdStr, messageID)
+		if err != nil {
+			log.Printf("Failed to enqueue fallback river job: %v", err)
+			http.Error(w, "Internal error", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
+		log.Printf("Failed to commit webhook transaction: %v", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return
 	}
@@ -165,7 +216,7 @@ func (s *Server) getOrCreateIdentity(ctx context.Context, provider, providerUser
 		return tenantID, userID, nil
 	}
 
-	// Create tenant, user, identity transactionally with advisory lock or upsert
+	// Create tenant, user, identity transactionally
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", "", err

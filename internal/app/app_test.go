@@ -16,7 +16,7 @@ func TestWebhookAuthAndAllowlist(t *testing.T) {
 		PrimaryModel:  "gpt-4",
 	}
 
-	srv := NewServer(nil, cfg)
+	srv := NewServer(nil, cfg, nil)
 
 	// Test 1: Missing or wrong header
 	req := httptest.NewRequest("POST", "/webhook/telegram", bytes.NewBuffer([]byte(`{}`)))

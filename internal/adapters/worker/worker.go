@@ -7,21 +7,13 @@ import (
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
 	"github.com/anirudh3997/parthasarathi/internal/app"
+	"github.com/anirudh3997/parthasarathi/internal/domain"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 )
 
-type ProcessMessageArgs struct {
-	TenantID  string `json:"tenant_id"`
-	UserID    string `json:"user_id"`
-	ChatID    string `json:"chat_id"`
-	MessageID string `json:"message_id"`
-}
-
-func (ProcessMessageArgs) Kind() string { return "process_message" }
-
 type ProcessMessageWorker struct {
-	river.WorkerDefaults[ProcessMessageArgs]
+	river.WorkerDefaults[domain.ProcessMessageArgs]
 	db            *pgxpool.Pool
 	client        *agentgateway.Client
 	botToken      string
@@ -39,7 +31,7 @@ func NewProcessMessageWorker(db *pgxpool.Pool, agentGatewayURL, botToken, primar
 	}
 }
 
-func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[ProcessMessageArgs]) error {
+func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.ProcessMessageArgs]) error {
 	args := job.Args
 
 	tx, err := w.db.Begin(ctx)
