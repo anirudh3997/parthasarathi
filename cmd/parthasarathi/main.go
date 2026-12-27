@@ -37,20 +37,40 @@ func main() {
 	}
 
 	webhookSecret := os.Getenv("TELEGRAM_WEBHOOK_SECRET")
+	if (mode == "serve" || mode == "worker") && webhookSecret == "" {
+		log.Fatal("FATAL: TELEGRAM_WEBHOOK_SECRET environment variable is required and cannot be empty")
+	}
+
 	botToken := os.Getenv("TELEGRAM_BOT_TOKEN")
+	if (mode == "serve" || mode == "worker") && botToken == "" {
+		log.Fatal("FATAL: TELEGRAM_BOT_TOKEN environment variable is required and cannot be empty")
+	}
+
 	botIDStr := os.Getenv("TELEGRAM_BOT_ID")
 	var botID int64
 	if botIDStr != "" {
-		botID, _ = strconv.ParseInt(botIDStr, 10, 64)
+		var err error
+		botID, err = strconv.ParseInt(botIDStr, 10, 64)
+		if err != nil || botID <= 0 {
+			log.Fatalf("FATAL: invalid TELEGRAM_BOT_ID: %v", botIDStr)
+		}
+	} else if mode == "serve" || mode == "worker" {
+		log.Fatal("FATAL: TELEGRAM_BOT_ID environment variable is required and must be a valid integer")
 	}
+
 	allowedUsersStr := os.Getenv("TELEGRAM_ALLOWED_USERS")
 	var allowedUsers []int64
 	for _, u := range strings.Split(allowedUsersStr, ",") {
 		if strings.TrimSpace(u) != "" {
 			if id, err := strconv.ParseInt(strings.TrimSpace(u), 10, 64); err == nil {
 				allowedUsers = append(allowedUsers, id)
+			} else {
+				log.Fatalf("FATAL: invalid user ID in TELEGRAM_ALLOWED_USERS: %s", u)
 			}
 		}
+	}
+	if (mode == "serve" || mode == "worker") && len(allowedUsers) == 0 {
+		log.Fatal("FATAL: TELEGRAM_ALLOWED_USERS environment variable is required and cannot be empty")
 	}
 
 	agentGateway := os.Getenv("AGENT_GATEWAY_URL")
