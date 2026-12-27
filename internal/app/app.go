@@ -60,7 +60,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Verify Telegram secret token header
 	secretHeader := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
-	if s.cfg.WebhookSecret != "" && secretHeader != s.cfg.WebhookSecret {
+	if s.cfg.WebhookSecret == "" || secretHeader != s.cfg.WebhookSecret {
 		http.Error(w, "Unauthorized secret token", http.StatusUnauthorized)
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !allowed && len(s.cfg.AllowedUsers) > 0 {
+	if !allowed {
 		http.Error(w, "User not allowed", http.StatusForbidden)
 		return
 	}
