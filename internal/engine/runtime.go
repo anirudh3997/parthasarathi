@@ -110,7 +110,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			}, errors.New("budget exhausted")
 		}
 
-		responseMsg, promptTok, compTok, modelUsed, err := rt.gateway.Complete(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages, toolDefs)
+		responseMsg, promptTok, compTok, modelUsed, err := rt.gateway.CompleteWithTools(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages, toolDefs)
 		if err != nil {
 			return domain.RunResult{
 				ExecutionID: spec.ExecutionID,

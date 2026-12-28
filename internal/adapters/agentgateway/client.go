@@ -68,7 +68,25 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
-func (c *Client) Complete(ctx context.Context, primaryModel, fallbackModel string, messages []ChatMessage, tools []ToolDefinition) (ChatMessage, int, int, string, error) {
+func (c *Client) Complete(ctx context.Context, primaryModel, fallbackModel string, messages []ChatMessage) (string, int, int, string, error) {
+	models := []string{primaryModel}
+	if fallbackModel != "" && fallbackModel != primaryModel {
+		models = append(models, fallbackModel)
+	}
+
+	var lastErr error
+	for _, model := range models {
+		msg, promptTok, compTok, err := c.callModel(ctx, model, messages, nil)
+		if err == nil {
+			return msg.Content, promptTok, compTok, model, nil
+		}
+		lastErr = err
+	}
+
+	return "", 0, 0, "", fmt.Errorf("all models failed, last error: %w", lastErr)
+}
+
+func (c *Client) CompleteWithTools(ctx context.Context, primaryModel, fallbackModel string, messages []ChatMessage, tools []ToolDefinition) (ChatMessage, int, int, string, error) {
 	models := []string{primaryModel}
 	if fallbackModel != "" && fallbackModel != primaryModel {
 		models = append(models, fallbackModel)
