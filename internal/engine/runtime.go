@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
@@ -53,6 +55,8 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 	fallbackCfg, _ := rt.router.SelectModel(TierSmall)
 
 	iterations := 0
+	totalInputTokens := 0
+	totalOutputTokens := 0
 	var finalOutput string
 
 	promptStr, _ := spec.Input["prompt"].(string)
@@ -64,36 +68,117 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 		{Role: "user", Content: promptStr},
 	}
 
-	reply, promptTok, compTok, usedModel, err := rt.gateway.Complete(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages)
-	if err != nil {
-		return domain.RunResult{
-			ExecutionID: spec.ExecutionID,
-			Status:      domain.StatusFailed,
-			Error:       fmt.Sprintf("model execution failed: %v", err),
-			CompletedAt: time.Now(),
-		}, err
+	var usedModel string
+
+	for iterations < config.MaxIterations {
+		select {
+		case <-execCtx.Done():
+			return domain.RunResult{
+				ExecutionID: spec.ExecutionID,
+				Status:      domain.StatusCancelled,
+				Error:       "execution timed out or cancelled",
+				CompletedAt: time.Now(),
+			}, execCtx.Err()
+		default:
+		}
+
+		iterations++
+
+		currentCost := CalculateCost(modelCfg, totalInputTokens, totalOutputTokens)
+		if config.BudgetLimit > 0 && currentCost >= config.BudgetLimit {
+			return domain.RunResult{
+				ExecutionID: spec.ExecutionID,
+				Status:      domain.StatusBudgetExhausted,
+				Error:       fmt.Sprintf("budget limit exhausted: cost %.4f >= limit %.4f", currentCost, config.BudgetLimit),
+				CompletedAt: time.Now(),
+			}, errors.New("budget exhausted")
+		}
+
+		reply, promptTok, compTok, modelUsed, err := rt.gateway.Complete(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages)
+		if err != nil {
+			return domain.RunResult{
+				ExecutionID: spec.ExecutionID,
+				Status:      domain.StatusFailed,
+				Error:       fmt.Sprintf("model execution failed: %v", err),
+				CompletedAt: time.Now(),
+			}, err
+		}
+
+		totalInputTokens += promptTok
+		totalOutputTokens += compTok
+		usedModel = modelUsed
+		finalOutput = reply
+
+		messages = append(messages, agentgateway.ChatMessage{Role: "assistant", Content: reply})
+
+		// Check if model response requests a tool call (e.g. formatted as {"tool": "name", "arguments": {...}})
+		if strings.Contains(reply, "{\"tool\":") {
+			// Extract tool call JSON
+			startIdx := strings.Index(reply, "{\"tool\":")
+			endIdx := strings.LastIndex(reply, "}")
+			if startIdx != -1 && endIdx != -1 && endIdx > startIdx {
+				toolJSONStr := reply[startIdx : endIdx+1]
+				var toolReq struct {
+					Tool      string          `json:"tool"`
+					Arguments json.RawMessage `json:"arguments"`
+				}
+				if err := json.Unmarshal([]byte(toolJSONStr), &toolReq); err == nil {
+					tool, exists := rt.toolRegistry.Get(toolReq.Tool)
+					if !exists {
+						toolResultMsg := fmt.Sprintf("Error: tool %s not found", toolReq.Tool)
+						messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: toolResultMsg})
+						continue
+					}
+
+					// Verify permissions if configured in spec/metadata
+					allowedPerms, _ := spec.Metadata["permissions"]
+					hasPermission := false
+					if allowedPerms == "*" || strings.Contains(allowedPerms, tool.Name()) {
+						hasPermission = true
+					} else if len(tool.RequiredPermissions()) == 0 {
+						hasPermission = true
+					}
+
+					if !hasPermission {
+						toolResultMsg := fmt.Sprintf("Error: permission denied for tool %s", tool.Name())
+						messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: toolResultMsg})
+						continue
+					}
+
+					// Execute tool with timeout
+					toolCtx, toolCancel := context.WithTimeout(execCtx, tool.Timeout())
+					tResult, tErr := tool.Execute(toolCtx, domain.ToolContext{
+						TenantID:    spec.TenantID,
+						UserID:      spec.UserID,
+						ExecutionID: spec.ExecutionID,
+					}, toolReq.Arguments)
+					toolCancel()
+
+					var toolRespJSON string
+					if tErr != nil {
+						toolRespJSON = fmt.Sprintf("{\"success\": false, \"error\": \"%v\"}", tErr)
+					} else {
+						b, _ := json.Marshal(tResult)
+						toolRespJSON = string(b)
+					}
+
+					messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: fmt.Sprintf("Tool Result: %s", toolRespJSON)})
+					continue
+				}
+			}
+		}
+
+		// If no tool requested or final response produced, break
+		break
 	}
 
-	iterations++
-	finalOutput = reply
-
-	// Match used model in router config for cost calculation
 	usedCfg := modelCfg
 	if usedModel == fallbackCfg.ModelName {
 		usedCfg = fallbackCfg
 	}
 
 	duration := time.Since(startTime)
-	cost := CalculateCost(usedCfg, promptTok, compTok)
-
-	if config.BudgetLimit > 0 && cost > config.BudgetLimit {
-		return domain.RunResult{
-			ExecutionID: spec.ExecutionID,
-			Status:      domain.StatusBudgetExhausted,
-			Error:       fmt.Sprintf("budget limit exhausted: cost %.4f > limit %.4f", cost, config.BudgetLimit),
-			CompletedAt: time.Now(),
-		}, errors.New("budget exhausted")
-	}
+	cost := CalculateCost(usedCfg, totalInputTokens, totalOutputTokens)
 
 	return domain.RunResult{
 		ExecutionID: spec.ExecutionID,
@@ -101,8 +186,8 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 		Output: map[string]any{
 			"response":       finalOutput,
 			"iterations":     iterations,
-			"input_tokens":   promptTok,
-			"output_tokens":  compTok,
+			"input_tokens":   totalInputTokens,
+			"output_tokens":  totalOutputTokens,
 			"estimated_cost": cost,
 			"duration_ms":    duration.Milliseconds(),
 			"model_used":     usedModel,
