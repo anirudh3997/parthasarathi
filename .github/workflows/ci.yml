@@ -31,34 +31,50 @@ jobs:
 
   compose:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: parthasarathi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 3s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgrespassword@localhost:5432/parthasarathi?sslmode=disable
+      APP_DB_PASSWORD: app_secure_password
+      AGENT_GATEWAY_URL: http://localhost:8081
+      AGENT_GATEWAY_API_KEY: mock-gateway-api-key
+      AGENT_GATEWAY_MODEL: nvidia/nemotron-3.5-super-vl
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Start services via Docker Compose
-        env:
-          AGENT_GATEWAY_URL: http://host.docker.internal:8081
-          AGENT_GATEWAY_API_KEY: mock-gateway-api-key
-          AGENT_GATEWAY_MODEL: nvidia/nemotron-3.5-super-vl
-          APP_DB_PASSWORD: app_secure_password
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run migrations
+        run: go run ./cmd/parthasarathi migrate
+      - name: Start app server in background
         run: |
-          docker compose up -d postgres migrator app
-      - name: Wait for app health endpoint with robust retry loop
+          go run ./cmd/parthasarathi serve &
+          echo $! > app.pid
+      - name: Check app health endpoint with robust retry loop
         run: |
           echo "Waiting for application health check..."
           for i in {1..30}; do
             if curl -s -f http://localhost:8080/health; then
               echo "Application health check passed!"
+              kill $(cat app.pid) || true
               exit 0
             fi
-            echo "Attempt $i: App not ready yet, checking container status and logs..."
-            docker compose ps
-            docker compose logs app --tail=50 || true
-            sleep 4
+            echo "Attempt $i: App not ready yet..."
+            sleep 2
           done
           echo "Error: Application health check timed out."
-          docker compose logs
+          kill $(cat app.pid) || true
           exit 1
-      - name: Tear down services
-        if: always()
-        run: docker compose down
+      - name: Cleanup on failure
+        if: failure()
+        run: |
+          if [ -f app.pid ]; then
+            kill $(cat app.pid) || true
+          fi
