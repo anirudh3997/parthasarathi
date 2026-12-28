@@ -47,8 +47,10 @@ func (r *InMemoryToolRegistry) List() []domain.Tool {
 // CalculatorTool
 type CalculatorTool struct{}
 
-func (t *CalculatorTool) Name() string                { return "calculator" }
-func (t *CalculatorTool) Description() string         { return "Perform basic arithmetic calculation (expression evaluation)" }
+func (t *CalculatorTool) Name() string { return "calculator" }
+func (t *CalculatorTool) Description() string {
+	return "Perform basic arithmetic calculation (expression evaluation)"
+}
 func (t *CalculatorTool) ParametersSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"},"op":{"type":"string","enum":["add","sub","mul","div"]}},"required":["a","b","op"]}`)
 }
@@ -90,8 +92,8 @@ func (t *CalculatorTool) Execute(ctx context.Context, tctx domain.ToolContext, a
 // CurrentTimeTool
 type CurrentTimeTool struct{}
 
-func (t *CurrentTimeTool) Name() string                { return "current_time" }
-func (t *CurrentTimeTool) Description() string         { return "Get current date and time in UTC" }
+func (t *CurrentTimeTool) Name() string        { return "current_time" }
+func (t *CurrentTimeTool) Description() string { return "Get current date and time in UTC" }
 func (t *CurrentTimeTool) ParametersSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{}}`)
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
 	"github.com/anirudh3997/parthasarathi/internal/adapters/postgres"
 	"github.com/anirudh3997/parthasarathi/internal/adapters/server"
 	"github.com/anirudh3997/parthasarathi/internal/adapters/worker"
@@ -74,14 +75,20 @@ func main() {
 		log.Fatal("FATAL: TELEGRAM_ALLOWED_USERS environment variable is required and cannot be empty")
 	}
 
-	agentGateway := os.Getenv("AGENT_GATEWAY_URL")
-	if agentGateway == "" {
-		agentGateway = "http://localhost:8081"
+	agentGatewayURL := os.Getenv("AGENT_GATEWAY_URL")
+	if (mode == "serve" || mode == "worker") && agentGatewayURL == "" {
+		log.Fatal("FATAL: AGENT_GATEWAY_URL environment variable is required and cannot be empty")
 	}
-	primaryModel := ""
-	primaryModelEnv := os.Getenv("PRIMARY_MODEL")
-	if primaryModelEnv != "" {
-		primaryModel = primaryModelEnv
+	gatewayAPIKey := os.Getenv("AGENT_GATEWAY_API_KEY")
+	gatewayModel := os.Getenv("AGENT_GATEWAY_MODEL")
+	if (mode == "serve" || mode == "worker") && gatewayModel == "" {
+		log.Fatal("FATAL: AGENT_GATEWAY_MODEL environment variable is required and cannot be empty")
+	}
+
+	gatewayCfg := agentgateway.Config{
+		BaseURL: agentGatewayURL,
+		APIKey:  gatewayAPIKey,
+		Model:   gatewayModel,
 	}
 
 	cfg := app.Config{
@@ -89,10 +96,7 @@ func main() {
 		AllowedUsers:  allowedUsers,
 		BotToken:      botToken,
 		BotID:         botID,
-		AgentGateway:  agentGateway,
-		PrimaryModel:  primaryModel,
-		// FallbackModel removed; single-gateway model handles provider rotation/failover internally.
-		FallbackModel: "",
+		AgentGateway:  gatewayCfg,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -168,7 +172,7 @@ func main() {
 		defer pool.Close()
 
 		workers := river.NewWorkers()
-		pmWorker := worker.NewProcessMessageWorker(pool, agentGateway, botToken, primaryModel)
+		pmWorker := worker.NewProcessMessageWorker(pool, gatewayCfg, botToken)
 		if err := river.AddWorkerSafely(workers, pmWorker); err != nil {
 			log.Fatalf("FATAL: failed to register worker: %v", err)
 		}

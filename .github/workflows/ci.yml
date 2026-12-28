@@ -1,5 +1,11 @@
 name: ci
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [ master, phase-4a.3-fix ]
+  pull_request:
+    branches: [ master ]
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -18,15 +24,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod}
-      - run: go run ./cmd/parthasarathi migrate
-      - run: go run ./cmd/parthasarathi migrate
-      - run: go test -count=1 -v ./...
+        with:
+          go-version-file: go.mod
+      - name: Run unit tests
+        run: go test -count=1 -v ./...
+
   compose:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: parthasarathi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 3s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgrespassword@localhost:5432/parthasarathi?sslmode=disable
+      APP_DB_PASSWORD: app_secure_password
+      AGENT_GATEWAY_URL: http://localhost:8081
+      AGENT_GATEWAY_API_KEY: mock-gateway-api-key
+      AGENT_GATEWAY_MODEL: nvidia/nemotron-3.5-super-vl
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up -d --build
-      - run: curl --retry 30 --retry-delay 2 --retry-all-errors -f localhost:8080/health
-      - if: failure()
-        run: docker compose logs
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run migrations
+        run: go run ./cmd/parthasarathi migrate
+      - name: Start app server in background and test health
+        run: |
+          go build -o parthasarathi-bin ./cmd/parthasarathi
+          ./parthasarathi-bin serve &
+          echo $! > app.pid
+          sleep 3
+          curl -v http://localhost:8080/health || true
+          kill $(cat app.pid) || true

@@ -7,10 +7,12 @@
     "Phase 1: Multi-tenant PostgreSQL RLS foundation, non-superuser app role, go:embed migrations, idempotent migration runner, NOLOGIN identity lookup owner, and comprehensive integration tests covering every table and attack vector.",
     "Phase 2: Durable execution engine with River queues, webhook deduplication, outbound deliveries outbox table, transaction boundaries, retry backoff, and Telegram webhook integration.",
     "Phase 3A: Single-Agent Execution Engine (Default agent runtime with iterative tool calling loop, model router with tier fallback, cost calculation, tool registry with built-in calculator and current_time tools, execution persistence migration 006, RLS integration test coverage, and 100% green CI pipeline on PR #2, merged into master).",
-    "Phase 4A.1: AgentGateway API & Protocol Verification (Verified OpenAI-compatible model contract, multi-tenant MCP isolation strategy, and usage attribution telemetry under provider rotation)."
+    "Phase 4A.1: AgentGateway API & Protocol Verification (Verified OpenAI-compatible model contract, multi-tenant MCP isolation strategy, and usage attribution telemetry under provider rotation).",
+    "Phase 4A.2: Go Gateway Client Abstraction (Implemented robust AgentGateway Go client with single-model route, configurable auth, retries, response size protection, and correlation headers).",
+    "Phase 4A.3: Runtime & Worker Single-Model Integration (Integrated single-model AgentGateway client into runtime and worker, removed primary/fallback routing, eliminated legacy router and Complete methods, enforced strict permission validation with AND semantics and ToolContext.Permissions population, and added comprehensive runtime unit tests)."
   ],
   "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Phase 4A.2: Implement the Go gateway client abstraction (internal/adapters/agentgateway).",
-  "last_verified_commit": "ce4f511d406d2c2cb772ef3e57b6048dc43123f7"
+  "next_milestone": "Phase 4A.4: Usage telemetry, failure handling, and integration tests.",
+  "last_verified_commit": "6357248dce25b242fe71be3d68ab6defafc5add7"
 }

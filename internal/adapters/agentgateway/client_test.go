@@ -308,20 +308,3 @@ func TestHTTPErrorDoesNotLeakAPIKey(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
-
-func TestLegacyCompleteStillFallsBack(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body ChatCompletionRequest
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body.Model == "primary" {
-			w.WriteHeader(400)
-			return
-		}
-		_, _ = w.Write([]byte(okBody))
-	}))
-	defer srv.Close()
-	reply, p, comp, model, err := NewClient(srv.URL).Complete(context.Background(), "primary", "fallback", userMsg().Messages)
-	if err != nil || reply != "hi" || p != 11 || comp != 7 || model != "fallback" {
-		t.Fatalf("reply=%q p=%d c=%d model=%q err=%v", reply, p, comp, model, err)
-	}
-}

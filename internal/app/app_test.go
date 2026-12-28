@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
 )
 
 func TestWebhookAuthAndAllowlist(t *testing.T) {
@@ -12,8 +14,7 @@ func TestWebhookAuthAndAllowlist(t *testing.T) {
 		WebhookSecret: "secret123",
 		AllowedUsers:  []int64{999},
 		BotToken:      "bot-token",
-		AgentGateway:  "http://localhost:8081",
-		PrimaryModel:  "gpt-4",
+		AgentGateway:  agentgateway.Config{BaseURL: "http://localhost:8081", Model: "gpt-4"},
 	}
 
 	srv := NewServer(nil, cfg, nil)

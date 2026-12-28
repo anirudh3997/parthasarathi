@@ -22,9 +22,7 @@ type Config struct {
 	AllowedUsers  []int64
 	BotToken      string
 	BotID         int64
-	AgentGateway  string
-	PrimaryModel  string
-	FallbackModel string
+	AgentGateway  agentgateway.Config
 }
 
 type Server struct {
@@ -38,7 +36,7 @@ func NewServer(db *pgxpool.Pool, cfg Config, riverClient *river.Client[pgx.Tx]) 
 	return &Server{
 		db:          db,
 		cfg:         cfg,
-		client:      agentgateway.NewClient(cfg.AgentGateway),
+		client:      agentgateway.NewClientWithConfig(cfg.AgentGateway),
 		riverClient: riverClient,
 	}
 }
