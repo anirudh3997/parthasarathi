@@ -16,18 +16,16 @@ import (
 
 type ProcessMessageWorker struct {
 	river.WorkerDefaults[domain.ProcessMessageArgs]
-	db         *pgxpool.Pool
-	client     *agentgateway.Client
-	botToken   string
-	gatewayURL string
+	db       *pgxpool.Pool
+	client   *agentgateway.Client
+	botToken string
 }
 
-func NewProcessMessageWorker(db *pgxpool.Pool, agentGatewayURL, botToken, gatewayModel string) *ProcessMessageWorker {
+func NewProcessMessageWorker(db *pgxpool.Pool, cfg agentgateway.Config, botToken string) *ProcessMessageWorker {
 	return &ProcessMessageWorker{
-		db:         db,
-		client:     agentgateway.NewClient(agentGatewayURL),
-		botToken:   botToken,
-		gatewayURL: agentGatewayURL,
+		db:       db,
+		client:   agentgateway.NewClientWithConfig(cfg),
+		botToken: botToken,
 	}
 }
 

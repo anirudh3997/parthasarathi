@@ -355,33 +355,4 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// --- Legacy API -------------------------------------------------------------
-// Complete/CompleteWithTools still implement primary/fallback model routing and
-// exist only so the worker and runtime keep compiling until milestone 4A.3
-// migrates them to Chat and removes this duplicate routing.
 
-// Complete is legacy. Deprecated: use Chat (removed in 4A.3).
-func (c *Client) Complete(ctx context.Context, primaryModel, fallbackModel string, messages []ChatMessage) (string, int, int, string, error) {
-	msg, p, comp, model, err := c.CompleteWithTools(ctx, primaryModel, fallbackModel, messages, nil)
-	return msg.Content, p, comp, model, err
-}
-
-// CompleteWithTools is legacy. Deprecated: use Chat (removed in 4A.3).
-func (c *Client) CompleteWithTools(ctx context.Context, primaryModel, fallbackModel string, messages []ChatMessage, tools []ToolDefinition) (ChatMessage, int, int, string, error) {
-	models := []string{primaryModel}
-	if fallbackModel != "" && fallbackModel != primaryModel {
-		models = append(models, fallbackModel)
-	}
-	var lastErr error
-	for _, model := range models {
-		res, err := c.do(ctx, model, ChatRequest{Messages: messages, Tools: tools})
-		if err == nil {
-			return res.Message, res.Usage.PromptTokens, res.Usage.CompletionTokens, model, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return ChatMessage{}, 0, 0, "", fmt.Errorf("all models failed, last error: %w", lastErr)
-}
