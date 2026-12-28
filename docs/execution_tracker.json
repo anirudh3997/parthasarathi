@@ -1,13 +1,14 @@
 {
   "project": "parthasarathi",
-  "current_phase": 1,
-  "phase_status": "completed",
+  "current_phase": 3,
+  "phase_status": "in_progress",
   "completed_milestones": [
     "Phase 0: Architecture validation & ADRs",
-    "Phase 1: Multi-tenant PostgreSQL RLS foundation, non-superuser app role, go:embed migrations, idempotent migration runner, NOLOGIN identity lookup owner, and comprehensive integration tests covering every table and attack vector."
+    "Phase 1: Multi-tenant PostgreSQL RLS foundation, non-superuser app role, go:embed migrations, idempotent migration runner, NOLOGIN identity lookup owner, and comprehensive integration tests covering every table and attack vector.",
+    "Phase 2: Durable execution engine with River queues, webhook deduplication, outbound deliveries outbox table, transaction boundaries, retry backoff, and Telegram webhook integration."
   ],
   "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Phase 2: Telegram webhook ingestion, model routing, and agent conversation loop.",
-  "last_verified_commit": "3f5ad16b9e38791811f2c15152110b83aa67b98b"
+  "next_milestone": "Phase 3: Single-Agent Intelligence & Tool Execution (Agent runtime, tool registry abstraction, execution lifecycle persistence).",
+  "last_verified_commit": "dbc4635653bec0867fd5adfc3c36375c9d689555"
 }
