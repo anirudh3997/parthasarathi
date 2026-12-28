@@ -57,8 +57,7 @@ jobs:
         run: |
           go run ./cmd/parthasarathi serve > app.log 2>&1 &
           echo $! > app.pid
-          sleep 3
-          cat app.log || true
+          sleep 5
       - name: Check app health endpoint with robust retry loop
         run: |
           echo "Waiting for application health check..."
@@ -68,11 +67,11 @@ jobs:
               kill $(cat app.pid) || true
               exit 0
             fi
-            echo "Attempt $i: App not ready yet. Server logs so far:"
-            tail -n 30 app.log || true
+            echo "Attempt $i: App not ready yet. Server logs:"
+            cat app.log || true
             sleep 2
           done
-          echo "Error: Application health check timed out. Full server logs:"
+          echo "Error: Application health check timed out. Final server logs:"
           cat app.log || true
           kill $(cat app.pid) || true
           exit 1
