@@ -26,14 +26,24 @@ This eliminates duplicated provider and MCP infrastructure, reduces operational 
 
 ---
 
-## Revised Phase 4 Breakdown (4A — 4G)
+## Revised Phase 4 Breakdown & Detailed Implementation Plan
 
 | Milestone | Scope | Exit Criteria |
 |---|---|---|
-| **4A** | AgentGateway connectivity | Model and gateway clients operational |
+| **4A** | AgentGateway connectivity & Client SDK | Model and gateway clients operational |
 | **4B** | Tenant-aware MCP integration | Secure tool discovery and invocation with tenant checks |
 | **4C** | OAuth and connected accounts | Secure account lifecycle, storage, and revocation |
 | **4D** | Permissions and approvals | Tenant-scoped access enforcement and approval gates |
 | **4E** | Usage metering and billing foundation | Accurate, idempotent usage records in `usage_ledger` |
 | **4F** | Google integrations | Gmail, Calendar, Drive/Docs working securely |
 | **4G** | Pilot and hardening | Five isolated pilot tenants validated end-to-end |
+
+---
+
+### Detailed Phase 4A Implementation Specification (Incremental Plan)
+
+Phase 4A is executed in four reviewable increments:
+1. **4A.1 — API & Protocol Verification**: Verify AgentGateway endpoints, request/response formats, tool-calling schema compatibility, and error codes.
+2. **4A.2 — Go Gateway Client Abstraction (`internal/adapters/agentgateway`)**: Build clean Go client with single model route integration, request/response normalization, timeout, cancellation, and retry policies.
+3. **4A.3 — Runtime Integration**: Integrate the gateway client into `DefaultAgentRuntime` and worker pipelines without duplicating provider routing logic.
+4. **4A.4 — Telemetry & Failure Tests**: Add comprehensive unit and integration tests covering successful completions, provider failure propagation, token usage capture, and timeouts.
