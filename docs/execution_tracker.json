@@ -6,11 +6,11 @@
     "Phase 0: Architecture validation & ADRs",
     "Phase 1: Multi-tenant PostgreSQL RLS foundation, non-superuser app role, go:embed migrations, idempotent migration runner, NOLOGIN identity lookup owner, and comprehensive integration tests covering every table and attack vector.",
     "Phase 2: Durable execution engine with River queues, webhook deduplication, outbound deliveries outbox table, transaction boundaries, retry backoff, and Telegram webhook integration.",
-    "Phase 3A: Single-Agent Execution Engine (Default agent runtime with iterative tool calling loop, model router with tier fallback, cost calculation, tool registry with built-in calculator and current_time tools, execution persistence migration 006, RLS integration test coverage, and 100% green CI pipeline on PR #2).",
-    "Phase 4: Integrations & MVP Beta — Architecture plan and 4A-4F roadmap defined."
+    "Phase 3A: Single-Agent Execution Engine (Default agent runtime with iterative tool calling loop, model router with tier fallback, cost calculation, tool registry with built-in calculator and current_time tools, execution persistence migration 006, RLS integration test coverage, and 100% green CI pipeline on PR #2, merged into master).",
+    "Phase 4: AgentGateway Integration & Tenant Integrations — Revised 4A-4G roadmap established adhering to 'Parthasarathi owns the agent platform, AgentGateway owns the AI infrastructure'."
   ],
   "failed_tests": [],
   "decisions_pending": [],
-  "next_milestone": "Phase 4A: Integration Architecture & OAuth Credential Manager.",
+  "next_milestone": "Phase 4A: AgentGateway connectivity and client SDK setup.",
   "last_verified_commit": "ce4f511d406d2c2cb772ef3e57b6048dc43123f7"
 }

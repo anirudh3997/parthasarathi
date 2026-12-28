@@ -1,41 +1,39 @@
-# Phase 4 Architecture & Implementation Plan — Integrations & MVP Beta (Revised)
+# Phase 4 Architecture & Implementation Plan — AgentGateway Integration & Tenant Integrations
 
-## Architectural Principle
-Offload multi-provider failover, model rotation, and MCP server management entirely to **AgentGateway**. 
-Parthasarathi acts as the sovereign multi-tenant agent platform managing **Tenant Identity, Execution Orchestration, Granular Tool Authorization, Usage Metering, Cost Attribution, and Audit Logging**.
-
----
-
-## Revised Roadmap Breakdown
-
-### 4A — AgentGateway Integration Client
-- **Single Custom Route**: Configure Parthasarathi to interact with AgentGateway via a single unified endpoint and custom provider route with internal provider rotation.
-- **Client SDK**: Clean client integration in `internal/adapters/agentgateway` supporting both raw text completions and structured tool calls.
-
-### 4B — MCP & Tool Gateway (via AgentGateway)
-- **Delegated Management**: AgentGateway handles MCP server registration, connection lifecycles, and tool exposure.
-- **Tenant Authorization Layer**: Parthasarathi intercepts tool invocations requested by AgentGateway/model and strictly enforces tenant-specific permissions and authorization before execution.
-
-### 4C — First-Party Integrations (Google Workspace via MCP/Gateway)
-- **Scoped Tool Access**: Expose Gmail, Calendar, and Drive tools through AgentGateway-managed MCP servers.
-- **Authorization Guardrails**: Ensure tenants can only invoke tools for accounts they have explicitly authorized.
-
-### 4D — Tenant Integration Management & Dashboard API
-- **Tenant Access Control**: API endpoints in Parthasarathi to manage tenant accounts, connected integrations, and tool permissions.
-- **Metadata Auditing**: Every tool invocation and model execution is tied to authenticated tenant and user context.
-
-### 4E — MVP Billing and Metering
-- **Usage Attribution**: Record provider, model, token usage, and tool invocations per tenant in `usage_ledger`.
-- **Cost Accounting**: Calculate precise costs per execution and tenant billing period.
-
-### 4F — MVP Beta
-- **Pilot Rollout**: Onboard 5 pilot tenants.
-- **Validation**: Verify end-to-end tenant isolation, execution reliability, audit logging, and cost attribution.
+## Core Architectural Principle
+**Parthasarathi owns the agent platform. AgentGateway owns the AI infrastructure.**
+This eliminates duplicated provider and MCP infrastructure, reduces operational complexity, and focuses engineering effort on multi-tenancy, agent orchestration, memory, permissions, and monetisation.
 
 ---
 
-## Architectural Boundaries & Responsibilities
-| Component | Responsibility |
+## Architectural Ownership Matrix
+
+| Capability | Owner |
 |---|---|
-| **AgentGateway** | Multi-provider rotation, failover, model selection, MCP server management, tool exposure |
-| **Parthasarathi** | Tenant identity, RLS database tenancy, execution state machine, tool permission enforcement, usage metering, audit trail |
+| LLM providers and credentials | AgentGateway |
+| Provider rotation and failover | AgentGateway |
+| Single model endpoint | AgentGateway |
+| MCP server configuration | AgentGateway |
+| MCP transport and discovery | AgentGateway |
+| Tenant identity and authorization | Parthasarathi |
+| Agent runtime and orchestration | Parthasarathi |
+| Subagents and task delegation | Parthasarathi |
+| Skill lifecycle and evolution | Parthasarathi |
+| Memory orchestration | Parthasarathi |
+| Tenant integrations and approvals | Parthasarathi |
+| Usage attribution and billing | Parthasarathi |
+| Customer dashboard and SaaS | Parthasarathi |
+
+---
+
+## Revised Phase 4 Breakdown (4A — 4G)
+
+| Milestone | Scope | Exit Criteria |
+|---|---|---|
+| **4A** | AgentGateway connectivity | Model and gateway clients operational |
+| **4B** | Tenant-aware MCP integration | Secure tool discovery and invocation with tenant checks |
+| **4C** | OAuth and connected accounts | Secure account lifecycle, storage, and revocation |
+| **4D** | Permissions and approvals | Tenant-scoped access enforcement and approval gates |
+| **4E** | Usage metering and billing foundation | Accurate, idempotent usage records in `usage_ledger` |
+| **4F** | Google integrations | Gmail, Calendar, Drive/Docs working securely |
+| **4G** | Pilot and hardening | Five isolated pilot tenants validated end-to-end |
