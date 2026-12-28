@@ -18,11 +18,11 @@ type mockTool struct {
 	executeFunc func(tctx domain.ToolContext, args json.RawMessage) (domain.ToolResult, error)
 }
 
-func (m *mockTool) Name() string                     { return m.name }
-func (m *mockTool) Description() string              { return "mock tool" }
+func (m *mockTool) Name() string                      { return m.name }
+func (m *mockTool) Description() string               { return "mock tool" }
 func (m *mockTool) ParametersSchema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
-func (m *mockTool) RequiredPermissions() []string    { return m.reqPerms }
-func (m *mockTool) Timeout() time.Duration           { return 5 * time.Second }
+func (m *mockTool) RequiredPermissions() []string     { return m.reqPerms }
+func (m *mockTool) Timeout() time.Duration            { return 5 * time.Second }
 func (m *mockTool) Execute(ctx context.Context, tctx domain.ToolContext, args json.RawMessage) (domain.ToolResult, error) {
 	if m.executeFunc != nil {
 		return m.executeFunc(tctx, args)
@@ -34,7 +34,7 @@ type mockRegistry struct {
 	tools map[string]domain.Tool
 }
 
-func (r *mockRegistry) Register(t domain.Tool) error { r.tools[t.Name()] = t; return nil }
+func (r *mockRegistry) Register(t domain.Tool) error        { r.tools[t.Name()] = t; return nil }
 func (r *mockRegistry) Get(name string) (domain.Tool, bool) { t, ok := r.tools[name]; return t, ok }
 func (r *mockRegistry) List() []domain.Tool {
 	var list []domain.Tool

@@ -6,9 +6,9 @@ import (
 )
 
 type RuntimeConfig struct {
-	MaxIterations int           `json:"max_iterations"`
-	Timeout       time.Duration `json:"timeout"`
-	BudgetLimit   float64       `json:"budget_limit"`
+	MaxIterations int            `json:"max_iterations"`
+	Timeout       time.Duration  `json:"timeout"`
+	BudgetLimit   float64        `json:"budget_limit"`
 	Metadata      map[string]any `json:"metadata"`
 }
 

@@ -308,5 +308,3 @@ func TestHTTPErrorDoesNotLeakAPIKey(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
-
-

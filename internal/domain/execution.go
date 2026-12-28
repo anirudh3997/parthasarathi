@@ -27,11 +27,11 @@ type RunSpec struct {
 }
 
 type RunResult struct {
-	ExecutionID string         `json:"execution_id"`
+	ExecutionID string          `json:"execution_id"`
 	Status      ExecutionStatus `json:"status"`
-	Output      map[string]any `json:"output"`
-	Error       string         `json:"error,omitempty"`
-	CompletedAt time.Time      `json:"completed_at"`
+	Output      map[string]any  `json:"output"`
+	Error       string          `json:"error,omitempty"`
+	CompletedAt time.Time       `json:"completed_at"`
 }
 
 type RunEvent struct {
