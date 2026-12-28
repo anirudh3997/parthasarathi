@@ -51,11 +51,13 @@ jobs:
               echo "Application health check passed!"
               exit 0
             fi
-            echo "Attempt $i: App not ready yet, waiting 2s..."
-            sleep 2
+            echo "Attempt $i: App not ready yet, checking container status and logs..."
+            docker compose ps
+            docker compose logs app --tail=50 || true
+            sleep 4
           done
           echo "Error: Application health check timed out."
-          docker compose logs app
+          docker compose logs
           exit 1
       - name: Tear down services
         if: always()
