@@ -54,6 +54,22 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 
 	fallbackCfg, _ := rt.router.SelectModel(TierSmall)
 
+	var toolDefs []agentgateway.ToolDefinition
+	for _, tool := range rt.toolRegistry.List() {
+		toolDefs = append(toolDefs, agentgateway.ToolDefinition{
+			Type: "function",
+			Function: struct {
+				Name        string          `json:"name"`
+				Description string          `json:"description"`
+				Parameters  json.RawMessage `json:"parameters"`
+			}{
+				Name:        tool.Name(),
+				Description: tool.Description(),
+				Parameters:  tool.ParametersSchema(),
+			},
+		})
+	}
+
 	iterations := 0
 	totalInputTokens := 0
 	totalOutputTokens := 0
@@ -94,7 +110,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			}, errors.New("budget exhausted")
 		}
 
-		reply, promptTok, compTok, modelUsed, err := rt.gateway.Complete(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages)
+		responseMsg, promptTok, compTok, modelUsed, err := rt.gateway.Complete(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages, toolDefs)
 		if err != nil {
 			return domain.RunResult{
 				ExecutionID: spec.ExecutionID,
@@ -107,68 +123,77 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 		totalInputTokens += promptTok
 		totalOutputTokens += compTok
 		usedModel = modelUsed
-		finalOutput = reply
+		finalOutput = responseMsg.Content
 
-		messages = append(messages, agentgateway.ChatMessage{Role: "assistant", Content: reply})
+		messages = append(messages, responseMsg)
 
-		// Check if model response requests a tool call (e.g. formatted as {"tool": "name", "arguments": {...}})
-		if strings.Contains(reply, "{\"tool\":") {
-			// Extract tool call JSON
-			startIdx := strings.Index(reply, "{\"tool\":")
-			endIdx := strings.LastIndex(reply, "}")
-			if startIdx != -1 && endIdx != -1 && endIdx > startIdx {
-				toolJSONStr := reply[startIdx : endIdx+1]
-				var toolReq struct {
-					Tool      string          `json:"tool"`
-					Arguments json.RawMessage `json:"arguments"`
-				}
-				if err := json.Unmarshal([]byte(toolJSONStr), &toolReq); err == nil {
-					tool, exists := rt.toolRegistry.Get(toolReq.Tool)
-					if !exists {
-						toolResultMsg := fmt.Sprintf("Error: tool %s not found", toolReq.Tool)
-						messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: toolResultMsg})
-						continue
-					}
-
-					// Verify permissions if configured in spec/metadata
-					allowedPerms, _ := spec.Metadata["permissions"]
-					hasPermission := false
-					if allowedPerms == "*" || strings.Contains(allowedPerms, tool.Name()) {
-						hasPermission = true
-					} else if len(tool.RequiredPermissions()) == 0 {
-						hasPermission = true
-					}
-
-					if !hasPermission {
-						toolResultMsg := fmt.Sprintf("Error: permission denied for tool %s", tool.Name())
-						messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: toolResultMsg})
-						continue
-					}
-
-					// Execute tool with timeout
-					toolCtx, toolCancel := context.WithTimeout(execCtx, tool.Timeout())
-					tResult, tErr := tool.Execute(toolCtx, domain.ToolContext{
-						TenantID:    spec.TenantID,
-						UserID:      spec.UserID,
-						ExecutionID: spec.ExecutionID,
-					}, toolReq.Arguments)
-					toolCancel()
-
-					var toolRespJSON string
-					if tErr != nil {
-						toolRespJSON = fmt.Sprintf("{\"success\": false, \"error\": \"%v\"}", tErr)
-					} else {
-						b, _ := json.Marshal(tResult)
-						toolRespJSON = string(b)
-					}
-
-					messages = append(messages, agentgateway.ChatMessage{Role: "user", Content: fmt.Sprintf("Tool Result: %s", toolRespJSON)})
+		if len(responseMsg.ToolCalls) > 0 {
+			for _, tc := range responseMsg.ToolCalls {
+				tool, exists := rt.toolRegistry.Get(tc.Function.Name)
+				if !exists {
+					messages = append(messages, agentgateway.ChatMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Name:       tc.Function.Name,
+						Content:    fmt.Sprintf("Error: tool %s not found", tc.Function.Name),
+					})
 					continue
 				}
+
+				allowedPerms, _ := spec.Metadata["permissions"]
+				hasPermission := false
+				if allowedPerms == "*" || strings.Contains(allowedPerms, tool.Name()) {
+					hasPermission = true
+				} else {
+					reqPerms := tool.RequiredPermissions()
+					if len(reqPerms) == 0 {
+						hasPermission = true
+					} else {
+						for _, rp := range reqPerms {
+							if strings.Contains(allowedPerms, rp) || allowedPerms == "*" {
+								hasPermission = true
+								break
+							}
+						}
+					}
+				}
+
+				if !hasPermission && allowedPerms != "" {
+					messages = append(messages, agentgateway.ChatMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Name:       tc.Function.Name,
+						Content:    fmt.Sprintf("Error: permission denied for tool %s", tool.Name()),
+					})
+					continue
+				}
+
+				toolCtx, toolCancel := context.WithTimeout(execCtx, tool.Timeout())
+				tResult, tErr := tool.Execute(toolCtx, domain.ToolContext{
+					TenantID:    spec.TenantID,
+					UserID:      spec.UserID,
+					ExecutionID: spec.ExecutionID,
+				}, tc.Function.Arguments)
+				toolCancel()
+
+				var toolRespContent string
+				if tErr != nil {
+					toolRespContent = fmt.Sprintf("Error executing tool: %v", tErr)
+				} else {
+					b, _ := json.Marshal(tResult)
+					toolRespContent = string(b)
+				}
+
+				messages = append(messages, agentgateway.ChatMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       tc.Function.Name,
+					Content:    toolRespContent,
+				})
 			}
+			continue
 		}
 
-		// If no tool requested or final response produced, break
 		break
 	}
 
