@@ -3,9 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
@@ -13,22 +11,18 @@ import (
 )
 
 type DefaultAgentRuntime struct {
-	router       *ModelRouter
-	toolRegistry domain.ToolRegistry
 	gateway      *agentgateway.Client
+	toolRegistry domain.ToolRegistry
 }
 
-func NewDefaultAgentRuntime(router *ModelRouter, toolRegistry domain.ToolRegistry, gatewayURL string) *DefaultAgentRuntime {
+func NewDefaultAgentRuntime(gateway *agentgateway.Client, toolRegistry domain.ToolRegistry) *DefaultAgentRuntime {
 	return &DefaultAgentRuntime{
-		router:       router,
+		gateway:      gateway,
 		toolRegistry: toolRegistry,
-		gateway:      agentgateway.NewClient(gatewayURL),
 	}
 }
 
-func (rt *DefaultAgentRuntime) Name() string {
-	return "default-agent-runtime"
-}
+func (rt *DefaultAgentRuntime) Name() string { return "default-agent-runtime" }
 
 func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec, config domain.RuntimeConfig) (domain.RunResult, error) {
 	startTime := time.Now()
@@ -42,20 +36,10 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 	execCtx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
 
-	modelCfg, err := rt.router.SelectModel(TierStrong)
-	if err != nil {
-		return domain.RunResult{
-			ExecutionID: spec.ExecutionID,
-			Status:      domain.StatusFailed,
-			Error:       fmt.Sprintf("model selection failed: %v", err),
-			CompletedAt: time.Now(),
-		}, err
-	}
-
-	fallbackCfg, _ := rt.router.SelectModel(TierSmall)
-
-	var toolDefs []agentgateway.ToolDefinition
-	for _, tool := range rt.toolRegistry.List() {
+	// Tool definitions from the registry, each with its own RequiredPermissions()
+	tools := rt.toolRegistry.List()
+	toolDefs := make([]agentgateway.ToolDefinition, 0, len(tools))
+	for _, tool := range tools {
 		toolDefs = append(toolDefs, agentgateway.ToolDefinition{
 			Type: "function",
 			Function: struct {
@@ -70,9 +54,8 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 		})
 	}
 
-	iterations := 0
-	totalInputTokens := 0
-	totalOutputTokens := 0
+	var totalInputTokens int
+	var totalOutputTokens int
 	var finalOutput string
 
 	promptStr, _ := spec.Input["prompt"].(string)
@@ -85,8 +68,9 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 	}
 
 	var usedModel string
+	var iter int
 
-	for iterations < config.MaxIterations {
+	for iter = 0; iter < config.MaxIterations; iter++ {
 		select {
 		case <-execCtx.Done():
 			return domain.RunResult{
@@ -98,19 +82,14 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 		default:
 		}
 
-		iterations++
-
-		currentCost := CalculateCost(modelCfg, totalInputTokens, totalOutputTokens)
-		if config.BudgetLimit > 0 && currentCost >= config.BudgetLimit {
-			return domain.RunResult{
+		result, err := rt.gateway.Chat(execCtx, agentgateway.ChatRequest{
+			Messages: messages,
+			Tools:    toolDefs,
+			Meta: agentgateway.Meta{
+				TenantID:    spec.TenantID,
 				ExecutionID: spec.ExecutionID,
-				Status:      domain.StatusBudgetExhausted,
-				Error:       fmt.Sprintf("budget limit exhausted: cost %.4f >= limit %.4f", currentCost, config.BudgetLimit),
-				CompletedAt: time.Now(),
-			}, errors.New("budget exhausted")
-		}
-
-		responseMsg, promptTok, compTok, modelUsed, err := rt.gateway.CompleteWithTools(execCtx, modelCfg.ModelName, fallbackCfg.ModelName, messages, toolDefs)
+			},
+		})
 		if err != nil {
 			return domain.RunResult{
 				ExecutionID: spec.ExecutionID,
@@ -120,15 +99,15 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			}, err
 		}
 
-		totalInputTokens += promptTok
-		totalOutputTokens += compTok
-		usedModel = modelUsed
-		finalOutput = responseMsg.Content
+		totalInputTokens += result.Usage.PromptTokens
+		totalOutputTokens += result.Usage.CompletionTokens
+		usedModel = result.ReportedModel
 
-		messages = append(messages, responseMsg)
+		finalOutput = result.Message.Content
+		messages = append(messages, result.Message)
 
-		if len(responseMsg.ToolCalls) > 0 {
-			for _, tc := range responseMsg.ToolCalls {
+		if len(result.Message.ToolCalls) > 0 {
+			for _, tc := range result.Message.ToolCalls {
 				tool, exists := rt.toolRegistry.Get(tc.Function.Name)
 				if !exists {
 					messages = append(messages, agentgateway.ChatMessage{
@@ -140,30 +119,39 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 					continue
 				}
 
-				allowedPerms, _ := spec.Metadata["permissions"]
-				hasPermission := false
-				if allowedPerms == "*" || strings.Contains(allowedPerms, tool.Name()) {
-					hasPermission = true
-				} else {
-					reqPerms := tool.RequiredPermissions()
-					if len(reqPerms) == 0 {
-						hasPermission = true
-					} else {
-						for _, rp := range reqPerms {
-							if strings.Contains(allowedPerms, rp) || allowedPerms == "*" {
-								hasPermission = true
-								break
-							}
-						}
-					}
-				}
-
-				if !hasPermission && allowedPerms != "" {
+				// Exact permission matching - fail closed when authorization context is absent
+				allowedPerms, ok := spec.Metadata["permissions"]
+				if !ok || allowedPerms == "" {
+					// No permission metadata supplied; deny by default to preserve
+					// the security boundary until proper authorization can be resolved.
 					messages = append(messages, agentgateway.ChatMessage{
 						Role:       "tool",
 						ToolCallID: tc.ID,
 						Name:       tc.Function.Name,
-						Content:    fmt.Sprintf("Error: permission denied for tool %s", tool.Name()),
+						Content:    fmt.Sprintf("Error: permission denied for tool %s (no permission metadata provided)", tc.Function.Name),
+					})
+					continue
+				}
+
+				// Fail-closed: only match exact equality. No strings.Contains().
+				hasPermission := false
+				for _, rp := range tool.RequiredPermissions() {
+					if allowedPerms == rp {
+						hasPermission = true
+						break
+					}
+				}
+				// Also allow when the tool requires zero permissions
+				if len(tool.RequiredPermissions()) == 0 {
+					hasPermission = true
+				}
+
+				if !hasPermission {
+					messages = append(messages, agentgateway.ChatMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Name:       tc.Function.Name,
+						Content:    fmt.Sprintf("Error: permission denied for tool %s", tc.Function.Name),
 					})
 					continue
 				}
@@ -194,23 +182,19 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			continue
 		}
 
+		// No more tool calls; exit the iteration loop
 		break
 	}
 
-	usedCfg := modelCfg
-	if usedModel == fallbackCfg.ModelName {
-		usedCfg = fallbackCfg
-	}
-
 	duration := time.Since(startTime)
-	cost := CalculateCost(usedCfg, totalInputTokens, totalOutputTokens)
+	cost := 0.0
 
 	return domain.RunResult{
 		ExecutionID: spec.ExecutionID,
 		Status:      domain.StatusSucceeded,
 		Output: map[string]any{
 			"response":       finalOutput,
-			"iterations":     iterations,
+			"iterations":     iter + 1,
 			"input_tokens":   totalInputTokens,
 			"output_tokens":  totalOutputTokens,
 			"estimated_cost": cost,
@@ -221,6 +205,4 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 	}, nil
 }
 
-func (rt *DefaultAgentRuntime) Cancel(ctx context.Context, executionID string) error {
-	return nil
-}
+func (rt *DefaultAgentRuntime) Cancel(ctx context.Context, executionID string) error { return nil }

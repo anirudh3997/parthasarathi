@@ -16,20 +16,18 @@ import (
 
 type ProcessMessageWorker struct {
 	river.WorkerDefaults[domain.ProcessMessageArgs]
-	db            *pgxpool.Pool
-	client        *agentgateway.Client
-	botToken      string
-	primaryModel  string
-	fallbackModel string
+	db         *pgxpool.Pool
+	client     *agentgateway.Client
+	botToken   string
+	gatewayURL string
 }
 
-func NewProcessMessageWorker(db *pgxpool.Pool, agentGatewayURL, botToken, primaryModel, fallbackModel string) *ProcessMessageWorker {
+func NewProcessMessageWorker(db *pgxpool.Pool, agentGatewayURL, botToken, gatewayModel string) *ProcessMessageWorker {
 	return &ProcessMessageWorker{
-		db:            db,
-		client:        agentgateway.NewClient(agentGatewayURL),
-		botToken:      botToken,
-		primaryModel:  primaryModel,
-		fallbackModel: fallbackModel,
+		db:         db,
+		client:     agentgateway.NewClient(agentGatewayURL),
+		botToken:   botToken,
+		gatewayURL: agentGatewayURL,
 	}
 }
 
@@ -162,15 +160,26 @@ func (w *ProcessMessageWorker) Work(ctx context.Context, job *river.Job[domain.P
 			}
 		}
 
-		// Call model OUTSIDE database transaction
+		// Call model OUTSIDE database transaction using the single-model gateway client
 		var modelErr error
-		reply, promptTok, compTok, usedModel, modelErr = w.client.Complete(ctx, w.primaryModel, w.fallbackModel, history)
+		result, modelErr := w.client.Chat(ctx, agentgateway.ChatRequest{
+			Messages: history,
+			Meta: agentgateway.Meta{
+				TenantID:    args.TenantID,
+				ExecutionID: args.MessageID,
+			},
+		})
 		if modelErr != nil {
 			if txErr := w.updateOutboxStatus(ctx, args.TenantID, args.MessageID, "pending", ""); txErr != nil {
 				log.Printf("failed to reset outbox status after model error: %v", txErr)
 			}
 			return fmt.Errorf("model completion failed: %w", modelErr)
 		}
+
+		reply = result.Message.Content
+		promptTok = result.Usage.PromptTokens
+		compTok = result.Usage.CompletionTokens
+		usedModel = result.ReportedModel
 
 		// Persist assistant message, usage ledger, and outbox payload atomically
 		tx, err := w.db.Begin(ctx)

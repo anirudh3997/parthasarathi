@@ -78,11 +78,11 @@ func main() {
 	if agentGateway == "" {
 		agentGateway = "http://localhost:8081"
 	}
-	primaryModel := os.Getenv("PRIMARY_MODEL")
-	if primaryModel == "" {
-		primaryModel = "gpt-4"
+	primaryModel := ""
+	primaryModelEnv := os.Getenv("PRIMARY_MODEL")
+	if primaryModelEnv != "" {
+		primaryModel = primaryModelEnv
 	}
-	fallbackModel := os.Getenv("FALLBACK_MODEL")
 
 	cfg := app.Config{
 		WebhookSecret: webhookSecret,
@@ -91,7 +91,8 @@ func main() {
 		BotID:         botID,
 		AgentGateway:  agentGateway,
 		PrimaryModel:  primaryModel,
-		FallbackModel: fallbackModel,
+		// FallbackModel removed; single-gateway model handles provider rotation/failover internally.
+		FallbackModel: "",
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -167,7 +168,7 @@ func main() {
 		defer pool.Close()
 
 		workers := river.NewWorkers()
-		pmWorker := worker.NewProcessMessageWorker(pool, agentGateway, botToken, primaryModel, fallbackModel)
+		pmWorker := worker.NewProcessMessageWorker(pool, agentGateway, botToken, primaryModel)
 		if err := river.AddWorkerSafely(workers, pmWorker); err != nil {
 			log.Fatalf("FATAL: failed to register worker: %v", err)
 		}
