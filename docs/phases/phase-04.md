@@ -1,49 +1,41 @@
-# Phase 4 Architecture & Implementation Plan — Integrations & MVP Beta
+# Phase 4 Architecture & Implementation Plan — Integrations & MVP Beta (Revised)
 
-## Overview
-Phase 4 transitions Parthasarathi from a single-agent execution engine into a fully extensible, multi-tenant agent platform capable of connecting external services (MCP servers, Google Workspace), managing OAuth lifecycles securely under tenant isolation, exposing dynamic tools to agents, and metering usage for billing.
+## Architectural Principle
+Offload multi-provider failover, model rotation, and MCP server management entirely to **AgentGateway**. 
+Parthasarathi acts as the sovereign multi-tenant agent platform managing **Tenant Identity, Execution Orchestration, Granular Tool Authorization, Usage Metering, Cost Attribution, and Audit Logging**.
 
 ---
 
-## Roadmap Breakdown
+## Revised Roadmap Breakdown
 
-### 4A — Integration Architecture
-- **Provider Registry & Interfaces**: Define unified Go interfaces (`IntegrationProvider`, `CredentialManager`) for external third-party integrations.
-- **Credential Storage & Encryption**: Securely store tenant-scoped OAuth tokens, API keys, and service credentials in PostgreSQL with RLS and column-level encryption at rest.
-- **OAuth Lifecycle Management**: Standardized authorization code exchange, automatic token refresh, expiry tracking, and revocation handling.
-- **Tenant Isolation**: Ensure all integration credentials and connected accounts are strictly scoped to `tenant_id` and enforced via PostgreSQL RLS policies.
+### 4A — AgentGateway Integration Client
+- **Single Custom Route**: Configure Parthasarathi to interact with AgentGateway via a single unified endpoint and custom provider route with internal provider rotation.
+- **Client SDK**: Clean client integration in `internal/adapters/agentgateway` supporting both raw text completions and structured tool calls.
 
-### 4B — MCP Integration Gateway
-- **MCP Server Registration**: Allow tenants or admins to register Model Context Protocol (MCP) servers (stdio, SSE, or remote HTTP).
-- **Discovery & Connection Lifecycle**: Health checks, automatic reconnection, and dynamic capability discovery.
-- **Tool Exposure**: Bridge MCP tools directly into the Parthasarathi `ToolRegistry` dynamically per tenant session.
-- **Execution Routing & Error Handling**: Sandboxed tool invocation routing, structured error recovery, and auditing.
+### 4B — MCP & Tool Gateway (via AgentGateway)
+- **Delegated Management**: AgentGateway handles MCP server registration, connection lifecycles, and tool exposure.
+- **Tenant Authorization Layer**: Parthasarathi intercepts tool invocations requested by AgentGateway/model and strictly enforces tenant-specific permissions and authorization before execution.
 
-### 4C — First-Party Integrations (Google Workspace)
-- **Scope & Services**:
-  - Gmail (threads, labels, search, sending drafts with explicit approval).
-  - Google Calendar (list, create, update, search events).
-  - Google Drive / Docs (read doc content, search files).
-- **OAuth & Token Management**: Integration with custom Google OAuth client credentials (`google_token.json` equivalent or tenant-specific secrets).
+### 4C — First-Party Integrations (Google Workspace via MCP/Gateway)
+- **Scoped Tool Access**: Expose Gmail, Calendar, and Drive tools through AgentGateway-managed MCP servers.
+- **Authorization Guardrails**: Ensure tenants can only invoke tools for accounts they have explicitly authorized.
 
-### 4D — Agent Integration Experience
-- **Tenant Dashboard / API**: Endpoints for tenants to connect/disconnect accounts, authorize specific tools, inspect permissions, and audit invocation logs.
-- **Dynamic Tool Discovery**: The agent runtime queries available tools for the active tenant dynamically during execution.
+### 4D — Tenant Integration Management & Dashboard API
+- **Tenant Access Control**: API endpoints in Parthasarathi to manage tenant accounts, connected integrations, and tool permissions.
+- **Metadata Auditing**: Every tool invocation and model execution is tied to authenticated tenant and user context.
 
 ### 4E — MVP Billing and Metering
-- **Usage Ledger Expansion**: Track model token usage, tool invocation counts, MCP API calls, and integration bandwidth.
-- **Tenant Quotas**: Enforce soft and hard limits on token budgets and API calls per billing period.
-- **Cost Calculation**: Tiered pricing models per model gateway provider and tool type.
+- **Usage Attribution**: Record provider, model, token usage, and tool invocations per tenant in `usage_ledger`.
+- **Cost Accounting**: Calculate precise costs per execution and tenant billing period.
 
 ### 4F — MVP Beta
-- **Pilot Rollout**: Onboard 5 pilot users/tenants.
-- **Validation**: End-to-end testing of onboarding, cross-tenant isolation, concurrent executions, outbox recovery, billing accuracy, and observability.
+- **Pilot Rollout**: Onboard 5 pilot tenants.
+- **Validation**: Verify end-to-end tenant isolation, execution reliability, audit logging, and cost attribution.
 
 ---
 
-## Deliverables for Phase 4
-1. `docs/adr/006-integration-architecture.md` (Integration & OAuth ADR).
-2. `docs/adr/007-mcp-gateway.md` (MCP Gateway Architecture ADR).
-3. Database migrations (`007_integrations.sql` for integrations, credentials, and tenant OAuth states).
-4. Go packages under `internal/integrations/` and `internal/mcp/`.
-5. Comprehensive integration tests verifying tenant isolation and OAuth token lifecycles.
+## Architectural Boundaries & Responsibilities
+| Component | Responsibility |
+|---|---|
+| **AgentGateway** | Multi-provider rotation, failover, model selection, MCP server management, tool exposure |
+| **Parthasarathi** | Tenant identity, RLS database tenancy, execution state machine, tool permission enforcement, usage metering, audit trail |
