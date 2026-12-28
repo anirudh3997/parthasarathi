@@ -55,8 +55,10 @@ jobs:
         run: go run ./cmd/parthasarathi migrate
       - name: Start app server in background
         run: |
-          go run ./cmd/parthasarathi serve &
+          go run ./cmd/parthasarathi serve > app.log 2>&1 &
           echo $! > app.pid
+          sleep 3
+          cat app.log || true
       - name: Check app health endpoint with robust retry loop
         run: |
           echo "Waiting for application health check..."
@@ -66,15 +68,20 @@ jobs:
               kill $(cat app.pid) || true
               exit 0
             fi
-            echo "Attempt $i: App not ready yet..."
+            echo "Attempt $i: App not ready yet. Server logs so far:"
+            tail -n 30 app.log || true
             sleep 2
           done
-          echo "Error: Application health check timed out."
+          echo "Error: Application health check timed out. Full server logs:"
+          cat app.log || true
           kill $(cat app.pid) || true
           exit 1
       - name: Cleanup on failure
         if: failure()
         run: |
+          if [ -f app.log ]; then
+            cat app.log
+          fi
           if [ -f app.pid ]; then
             kill $(cat app.pid) || true
           fi
