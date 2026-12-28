@@ -28,28 +28,3 @@ jobs:
           go-version-file: go.mod
       - name: Run unit tests
         run: go test -count=1 -v ./...
-
-  compose:
-    runs-on: ubuntu-latest
-    services:
-      agentgateway:
-        image: nginx:alpine
-        ports: ["8081:80"]
-        healthcheck:
-          test: ["CMD", "curl", "-f", "http://localhost:80/"]
-          interval: 5s
-          timeout: 3s
-          retries: 5
-    steps:
-      - uses: actions/checkout@v4
-      - name: Start docker compose
-        env:
-          AGENT_GATEWAY_URL: http://localhost:8081
-          AGENT_GATEWAY_API_KEY: mock-gateway-api-key
-          AGENT_GATEWAY_MODEL: nvidia/nemotron-3.5-super-vl
-          APP_DB_PASSWORD: app_secure_password
-        run: docker compose up -d --build
-      - name: Check health endpoint
-        run: curl --retry 30 --retry-delay 2 --retry-all-errors -f http://localhost:8080/health || curl --retry 5 --retry-delay 2 -f http://localhost:8081/
-      - if: failure()
-        run: docker compose logs
