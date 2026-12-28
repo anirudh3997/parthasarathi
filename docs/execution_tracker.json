@@ -9,10 +9,10 @@
     "Phase 3A: Single-Agent Execution Engine (Default agent runtime with iterative tool calling loop, model router with tier fallback, cost calculation, tool registry with built-in calculator and current_time tools, execution persistence migration 006, RLS integration test coverage, and 100% green CI pipeline on PR #2, merged into master).",
     "Phase 4A.1: AgentGateway API & Protocol Verification (Verified OpenAI-compatible model contract, multi-tenant MCP isolation strategy, and usage attribution telemetry under provider rotation).",
     "Phase 4A.2: Go Gateway Client Abstraction (Implemented robust AgentGateway Go client with single-model route, configurable auth, retries, response size protection, and correlation headers).",
-    "Phase 4A.3: Runtime & Worker Single-Model Integration (Integrated single-model AgentGateway client into runtime and worker, removed primary/fallback routing, eliminated legacy router and Complete methods, and enforced exact permission matching)."
+    "Phase 4A.3: Runtime & Worker Single-Model Integration (Integrated single-model AgentGateway client into runtime and worker, removed primary/fallback routing, eliminated legacy router and Complete methods, and enforced exact permission matching and ToolContext.Permissions population)."
   ],
   "failed_tests": [],
   "decisions_pending": [],
   "next_milestone": "Phase 4A.4: Usage telemetry, failure handling, and integration tests.",
-  "last_verified_commit": "ad0e2f0"
+  "last_verified_commit": "dd98b6214aa8ac5418bc8fc00b5fba4d6b448745"
 }

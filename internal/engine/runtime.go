@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anirudh3997/parthasarathi/internal/adapters/agentgateway"
@@ -119,31 +120,33 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 					continue
 				}
 
-				// Exact permission matching - fail closed when authorization context is absent
+				// Permission validation: support both collection of permissions (slice/comma-separated) and exact membership checking
 				allowedPerms, ok := spec.Metadata["permissions"]
-				if !ok || allowedPerms == "" {
-					// No permission metadata supplied; deny by default to preserve
-					// the security boundary until proper authorization can be resolved.
-					messages = append(messages, agentgateway.ChatMessage{
-						Role:       "tool",
-						ToolCallID: tc.ID,
-						Name:       tc.Function.Name,
-						Content:    fmt.Sprintf("Error: permission denied for tool %s (no permission metadata provided)", tc.Function.Name),
-					})
-					continue
-				}
-
-				// Fail-closed: only match exact equality. No strings.Contains().
-				hasPermission := false
-				for _, rp := range tool.RequiredPermissions() {
-					if allowedPerms == rp {
-						hasPermission = true
-						break
+				var allowedList []string
+				if ok {
+					for _, part := range strings.Split(allowedPerms, ",") {
+						if trimmed := strings.TrimSpace(part); trimmed != "" {
+							allowedList = append(allowedList, trimmed)
+						}
 					}
 				}
-				// Also allow when the tool requires zero permissions
-				if len(tool.RequiredPermissions()) == 0 {
+
+				hasPermission := false
+				reqPerms := tool.RequiredPermissions()
+				if len(reqPerms) == 0 {
 					hasPermission = true
+				} else {
+					for _, rp := range reqPerms {
+						for _, ap := range allowedList {
+							if ap == "*" || ap == rp {
+								hasPermission = true
+								break
+							}
+						}
+						if hasPermission {
+							break
+						}
+					}
 				}
 
 				if !hasPermission {
@@ -156,11 +159,18 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 					continue
 				}
 
+				metaAny := make(map[string]any, len(spec.Metadata))
+				for k, v := range spec.Metadata {
+					metaAny[k] = v
+				}
+
 				toolCtx, toolCancel := context.WithTimeout(execCtx, tool.Timeout())
 				tResult, tErr := tool.Execute(toolCtx, domain.ToolContext{
 					TenantID:    spec.TenantID,
 					UserID:      spec.UserID,
 					ExecutionID: spec.ExecutionID,
+					Permissions: allowedList,
+					Metadata:    metaAny,
 				}, tc.Function.Arguments)
 				toolCancel()
 

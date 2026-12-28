@@ -76,13 +76,13 @@ func main() {
 	}
 
 	agentGatewayURL := os.Getenv("AGENT_GATEWAY_URL")
-	if agentGatewayURL == "" {
-		agentGatewayURL = "http://localhost:8081"
+	if (mode == "serve" || mode == "worker") && agentGatewayURL == "" {
+		log.Fatal("FATAL: AGENT_GATEWAY_URL environment variable is required and cannot be empty")
 	}
 	gatewayAPIKey := os.Getenv("AGENT_GATEWAY_API_KEY")
 	gatewayModel := os.Getenv("AGENT_GATEWAY_MODEL")
-	if gatewayModel == "" {
-		gatewayModel = "gpt-4"
+	if (mode == "serve" || mode == "worker") && gatewayModel == "" {
+		log.Fatal("FATAL: AGENT_GATEWAY_MODEL environment variable is required and cannot be empty")
 	}
 
 	gatewayCfg := agentgateway.Config{
