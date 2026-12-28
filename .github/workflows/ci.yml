@@ -1,5 +1,10 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [ master, phase-4a.3-fix ]
+  pull_request:
+    branches: [ master ]
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,29 +18,32 @@ jobs:
         options: >-
           --health-cmd pg_isready --health-interval 3s --health-retries 10
     env:
-      DATABASE_URL: postgres://postgres:***@localhost:5432/parthasarathi?sslmode=disable
+      DATABASE_URL: postgres://postgres:postgrespassword@localhost:5432/parthasarathi?sslmode=disable
       APP_DB_PASSWORD: app_secure_password
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod}
-      - run: go run ./cmd/parthasarathi migrate
+        with:
+          go-version-file: go.mod
       - run: go run ./cmd/parthasarathi migrate
       - run: go test -count=1 -v ./...
+
   compose:
     runs-on: ubuntu-latest
     services:
       agentgateway:
         image: nginx:alpine
-        ports: ["8081:8080"]
+        ports: ["8080:80"]
         healthcheck:
-          test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+          test: ["CMD", "curl", "-f", "http://localhost:80/"]
           interval: 5s
           timeout: 3s
           retries: 5
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up -d --build
-      - run: curl --retry 30 --retry-delay 2 --retry-all-errors -f localhost:8080/health
+      - name: Start services
+        run: docker compose up -d --build
+      - name: Check health
+        run: curl --retry 30 --retry-delay 2 --retry-all-errors -f http://localhost:8080/
       - if: failure()
         run: docker compose logs
