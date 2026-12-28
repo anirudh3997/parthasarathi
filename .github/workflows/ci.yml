@@ -53,11 +53,12 @@ jobs:
           go-version-file: go.mod
       - name: Run migrations
         run: go run ./cmd/parthasarathi migrate
-      - name: Start app server in background
+      - name: Build and start app server in background
         run: |
-          go run ./cmd/parthasarathi serve > app.log 2>&1 &
+          go build -o parthasarathi-bin ./cmd/parthasarathi
+          ./parthasarathi-bin serve > app.log 2>&1 &
           echo $! > app.pid
-          sleep 5
+          sleep 2
       - name: Check app health endpoint with robust retry loop
         run: |
           echo "Waiting for application health check..."
