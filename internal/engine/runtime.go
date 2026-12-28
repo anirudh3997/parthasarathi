@@ -70,6 +70,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 
 	var usedModel string
 	var iter int
+	success := false
 
 	for iter = 0; iter < config.MaxIterations; iter++ {
 		select {
@@ -120,7 +121,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 					continue
 				}
 
-				// Permission validation: support both collection of permissions (slice/comma-separated) and exact membership checking
+				// Permission validation: support comma-separated or single permission string from spec.Metadata["permissions"]
 				allowedPerms, ok := spec.Metadata["permissions"]
 				var allowedList []string
 				if ok {
@@ -131,19 +132,24 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 					}
 				}
 
-				hasPermission := false
+				// Enforce AND semantics for required permissions: ALL required permissions must be present (or wildcard "*" present).
+				hasPermission := true
 				reqPerms := tool.RequiredPermissions()
-				if len(reqPerms) == 0 {
-					hasPermission = true
-				} else {
+				if len(reqPerms) > 0 {
+					hasPermission = false
 					for _, rp := range reqPerms {
+						matchedOne := false
 						for _, ap := range allowedList {
 							if ap == "*" || ap == rp {
-								hasPermission = true
+								matchedOne = true
 								break
 							}
 						}
-						if hasPermission {
+						if matchedOne {
+							hasPermission = true
+						} else {
+							// Missing a mandatory permission (AND semantics)
+							hasPermission = false
 							break
 						}
 					}
@@ -154,7 +160,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 						Role:       "tool",
 						ToolCallID: tc.ID,
 						Name:       tc.Function.Name,
-						Content:    fmt.Sprintf("Error: permission denied for tool %s", tc.Function.Name),
+						Content:    fmt.Sprintf("Error: permission denied for tool %s (missing required permissions)", tc.Function.Name),
 					})
 					continue
 				}
@@ -192,12 +198,21 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			continue
 		}
 
-		// No more tool calls; exit the iteration loop
+		// No more tool calls; valid final assistant response produced
+		success = true
 		break
 	}
 
+	if !success && iter >= config.MaxIterations {
+		return domain.RunResult{
+			ExecutionID: spec.ExecutionID,
+			Status:      domain.StatusFailed,
+			Error:       fmt.Sprintf("max iterations (%d) exhausted without producing a final assistant response", config.MaxIterations),
+			CompletedAt: time.Now(),
+		}, fmt.Errorf("max iterations exhausted")
+	}
+
 	duration := time.Since(startTime)
-	cost := 0.0
 
 	return domain.RunResult{
 		ExecutionID: spec.ExecutionID,
@@ -207,7 +222,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 			"iterations":     iter + 1,
 			"input_tokens":   totalInputTokens,
 			"output_tokens":  totalOutputTokens,
-			"estimated_cost": cost,
+			"estimated_cost": nil, // Unknown cost remains unknown rather than arbitrary 0.0 or hardcoded constant
 			"duration_ms":    duration.Milliseconds(),
 			"model_used":     usedModel,
 		},
@@ -215,4 +230,7 @@ func (rt *DefaultAgentRuntime) Execute(ctx context.Context, spec domain.RunSpec,
 	}, nil
 }
 
-func (rt *DefaultAgentRuntime) Cancel(ctx context.Context, executionID string) error { return nil }
+func (rt *DefaultAgentRuntime) Cancel(ctx context.Context, executionID string) error {
+	// Context cancellation via execCtx / outer context propagation in Execute()
+	return nil
+}
